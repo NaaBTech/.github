@@ -49,7 +49,7 @@ Repository maintainers assess requests against the project's direction, maintena
 
 A question is not a bug report. If something does not behave as documented, use the **Bug report** form; if you want something new, use the **Feature request** form. Use a question for anything else — how to configure something, what an option means, or how to achieve a result.
 
-**Discussions**, where the repository has them enabled, are the right place for open-ended conversation: usage questions, conceptual questions, and ideas that have not yet become a concrete proposal. If a repository shows a **Discussions** tab in its header, it is enabled — check there first.
+**Discussions**, where the repository has them enabled, are the right place for open-ended conversation: usage questions, conceptual questions, and ideas that have not yet become a concrete proposal. Organization-wide announcements, Q&A, and general ideas live in [NaaB Tech Discussions](https://github.com/orgs/NaaBTech/discussions). If a repository also shows a **Discussions** tab in its header, check there first.
 
 If Discussions are not enabled for a repository, use the **Question** form instead. It asks for the question, what you are trying to accomplish, what you have already tried, and any relevant references. Keep one topic per issue.
 

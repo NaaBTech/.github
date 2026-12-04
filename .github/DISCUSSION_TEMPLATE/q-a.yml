@@ -1,0 +1,35 @@
+title: "[Q&A]: "
+labels:
+  - question
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ask a question about using, configuring, or contributing to a NaaB Tech project.
+
+        **Do not report security vulnerabilities here.** Security reports must stay private — follow `SECURITY.md` instead: https://github.com/NaaBTech/.github/blob/main/SECURITY.md
+
+  - type: input
+    id: repository
+    attributes:
+      label: Related repository or topic
+      description: Which NaaB Tech project or organization standard does this question relate to?
+      placeholder: e.g., naab-tools, .github, general
+    validations:
+      required: false
+
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: Explain clearly what you want to know and what you have already checked or tried.
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Environment or references
+      description: Optional. Relevant version, operating system, configuration snippet, or documentation links (redact secrets).
+    validations:
+      required: false
