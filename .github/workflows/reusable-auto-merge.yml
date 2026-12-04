@@ -14,7 +14,7 @@ on:
         description: >-
           Maximum seconds to wait for commit checks on repositories without branch protection.
         required: false
-        type: integer
+        type: number
         default: 1200
     secrets:
       AUTO_MERGE_TOKEN:
@@ -137,7 +137,8 @@ jobs:
           fi
 
           echo "Repository has no branch-protection status checks; waiting up to ${WAIT_TIMEOUT}s for all CI checks."
-          deadline=$(( $(date +%s) + WAIT_TIMEOUT ))
+          wait_secs="${WAIT_TIMEOUT%%.*}"
+          deadline=$(( $(date +%s) + wait_secs ))
           sleep 15
 
           while :; do
