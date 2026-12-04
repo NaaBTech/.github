@@ -1,0 +1,203 @@
+name: Reusable Safe Auto-Merge
+
+on:
+  workflow_call:
+    inputs:
+      allowed-automation-branch:
+        description: >-
+          Optional same-repo branch name owned by github-actions[bot] eligible for auto-merge
+          (empty disables branch-based automation).
+        required: false
+        type: string
+        default: ''
+      wait-timeout-seconds:
+        description: >-
+          Maximum seconds to wait for commit checks on repositories without branch protection.
+        required: false
+        type: integer
+        default: 1200
+    secrets:
+      AUTO_MERGE_TOKEN:
+        description: >-
+          Optional fine-grained PAT or GitHub App token with pull request and contents write
+          access used when enabling auto-merge and merging verified bot PRs.
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  auto-merge:
+    name: Auto-merge verified bot PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      !github.event.pull_request.draft &&
+      !github.event.pull_request.head.repo.fork &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      (
+        (
+          github.event.pull_request.user.login == 'dependabot[bot]' &&
+          github.actor == 'dependabot[bot]' &&
+          startsWith(github.event.pull_request.head.ref, 'dependabot/')
+        ) ||
+        (
+          inputs.allowed-automation-branch != '' &&
+          github.event.pull_request.user.login == 'github-actions[bot]' &&
+          github.actor == 'github-actions[bot]' &&
+          github.event.pull_request.head.ref == inputs.allowed-automation-branch
+        )
+      )
+    steps:
+      - name: Fetch Dependabot metadata
+        id: dependabot
+        if: github.event.pull_request.user.login == 'dependabot[bot]'
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98  # v3.1.0
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify update eligibility
+        id: gate
+        env:
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          UPDATE_TYPE: ${{ steps.dependabot.outputs.update-type }}
+        run: |
+          set -euo pipefail
+          if [ "${PR_AUTHOR}" = "dependabot[bot]" ]; then
+            case "${UPDATE_TYPE}" in
+              version-update:semver-patch|version-update:semver-minor)
+                echo "eligible=true" >> "$GITHUB_OUTPUT"
+                ;;
+              *)
+                echo "Skipping Dependabot update type '${UPDATE_TYPE:-unknown}'; manual review required."
+                echo "eligible=false" >> "$GITHUB_OUTPUT"
+                ;;
+            esac
+          else
+            echo "eligible=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge PR when all checks pass
+        if: steps.gate.outputs.eligible == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN || secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_BRANCH: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          ALLOWED_AUTOMATION_BRANCH: ${{ inputs.allowed-automation-branch }}
+          REPO: ${{ github.repository }}
+          WAIT_TIMEOUT: ${{ inputs.wait-timeout-seconds }}
+        run: |
+          set -euo pipefail
+
+          # Re-verify PR state, origin, and trusted bot author directly from GitHub API.
+          pr_meta=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}")
+          pr_state=$(printf '%s' "${pr_meta}" | jq -r '.state')
+          pr_draft=$(printf '%s' "${pr_meta}" | jq -r '.draft')
+          pr_author=$(printf '%s' "${pr_meta}" | jq -r '.user.login')
+          pr_head_repo=$(printf '%s' "${pr_meta}" | jq -r '.head.repo.id')
+          pr_base_repo=$(printf '%s' "${pr_meta}" | jq -r '.base.repo.id')
+          pr_head_ref=$(printf '%s' "${pr_meta}" | jq -r '.head.ref')
+          pr_head_sha=$(printf '%s' "${pr_meta}" | jq -r '.head.sha')
+
+          if [ "${pr_state}" != "open" ] || [ "${pr_draft}" = "true" ]; then
+            echo "PR #${PR_NUMBER} is not an open ready PR (state=${pr_state}, draft=${pr_draft})."
+            exit 0
+          fi
+          if [ "${pr_head_repo}" != "${pr_base_repo}" ] || [ "${pr_head_sha}" != "${HEAD_SHA}" ]; then
+            echo "Refusing merge: fork mismatch or head SHA changed."
+            exit 1
+          fi
+          if [ "${pr_author}" = "dependabot[bot]" ]; then
+            case "${pr_head_ref}" in
+              dependabot/*) ;;
+              *) echo "Refusing merge: unexpected branch name for dependabot[bot]."; exit 1 ;;
+            esac
+          elif [ -n "${ALLOWED_AUTOMATION_BRANCH}" ] && [ "${pr_author}" = "github-actions[bot]" ] && [ "${pr_head_ref}" = "${ALLOWED_AUTOMATION_BRANCH}" ]; then
+            :
+          else
+            echo "Refusing merge: untrusted PR author/branch (${pr_author} on ${pr_head_ref})."
+            exit 1
+          fi
+
+          protected_checks=$(gh api "repos/${REPO}/branches/${BASE_BRANCH}/protection/required_status_checks" \
+            --jq '((.contexts // []) | length) + ((.checks // []) | length)' 2>/dev/null || echo "0")
+          allow_auto=$(gh api "repos/${REPO}" --jq '.allow_auto_merge // false' 2>/dev/null || echo "false")
+
+          if [ "${allow_auto}" = "true" ] && [ "${protected_checks}" -gt 0 ]; then
+            echo "Protected base branch requires ${protected_checks} status check(s); enabling native auto-merge."
+            gh pr merge "${PR_NUMBER}" --repo "${REPO}" --auto --squash --delete-branch
+            exit 0
+          fi
+
+          echo "Repository has no branch-protection status checks; waiting up to ${WAIT_TIMEOUT}s for all CI checks."
+          deadline=$(( $(date +%s) + WAIT_TIMEOUT ))
+          sleep 15
+
+          while :; do
+            runs_json=$(gh api "repos/${REPO}/commits/${HEAD_SHA}/check-runs?per_page=100")
+            non_self=$(printf '%s' "${runs_json}" | jq -c '
+              [.check_runs[] | select(.name != "Auto-merge verified bot PR")]
+            ')
+            total=$(printf '%s' "${non_self}" | jq 'length')
+            pending=$(printf '%s' "${non_self}" | jq '[.[] | select(.status != "completed")] | length')
+            failed=$(printf '%s' "${non_self}" | jq '
+              [.[] | select(
+                .status == "completed" and
+                (.conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped")
+              )] | length
+            ')
+            succeeded=$(printf '%s' "${non_self}" | jq '
+              [.[] | select(.status == "completed" and .conclusion == "success")] | length
+            ')
+
+            if [ "${failed}" -gt 0 ]; then
+              echo "Aborting auto-merge: ${failed} check(s) did not pass:"
+              printf '%s' "${non_self}" | jq -r '
+                .[] | select(
+                  .status == "completed" and
+                  (.conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped")
+                ) | "  - \(.name): \(.conclusion)"
+              '
+              exit 1
+            fi
+
+            if [ "${total}" -gt 0 ] && [ "${pending}" -eq 0 ] && [ "${succeeded}" -gt 0 ]; then
+              # Confirm once after a short settle delay that no late workflow queued.
+              sleep 10
+              runs_json2=$(gh api "repos/${REPO}/commits/${HEAD_SHA}/check-runs?per_page=100")
+              pending2=$(printf '%s' "${runs_json2}" | jq '
+                [.check_runs[] | select(
+                  .name != "Auto-merge verified bot PR" and .status != "completed"
+                )] | length
+              ')
+              failed2=$(printf '%s' "${runs_json2}" | jq '
+                [.check_runs[] | select(
+                  .name != "Auto-merge verified bot PR" and
+                  .status == "completed" and
+                  (.conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped")
+                )] | length
+              ')
+              if [ "${failed2}" -gt 0 ]; then
+                echo "Aborting auto-merge: check failed during settle window."
+                exit 1
+              fi
+              if [ "${pending2}" -eq 0 ]; then
+                echo "All ${total} check(s) passed cleanly (${succeeded} success). Merging PR #${PR_NUMBER}..."
+                gh pr merge "${PR_NUMBER}" --repo "${REPO}" --squash --delete-branch
+                exit 0
+              fi
+            fi
+
+            if [ "$(date +%s)" -ge "${deadline}" ]; then
+              echo "Timed out waiting for checks on PR #${PR_NUMBER} after ${WAIT_TIMEOUT}s."
+              exit 1
+            fi
+            sleep 20
+          done
