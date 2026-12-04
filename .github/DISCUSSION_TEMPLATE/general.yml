@@ -1,0 +1,16 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Start an open-ended conversation about NaaB Tech, community processes, or documentation.
+
+        - For concrete bugs or feature requests in a specific repository, open an issue in that repository.
+        - **Never post security vulnerabilities here** — follow `SECURITY.md`: https://github.com/NaaBTech/.github/blob/main/SECURITY.md
+
+  - type: textarea
+    id: topic
+    attributes:
+      label: Discussion topic
+      description: Share your thoughts, context, and any relevant links.
+    validations:
+      required: true

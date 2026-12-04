@@ -1,0 +1,24 @@
+title: "[Show]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share something you built, tested, or integrated using NaaB Tech projects.
+
+        **Do not share secrets, tokens, or private deployment details.**
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What did you build or test?
+      description: Describe your setup, workflow, or use case and why it was helpful.
+    validations:
+      required: true
+
+  - type: textarea
+    id: links
+    attributes:
+      label: Screenshots or references
+      description: Optional. Add screenshots, benchmarks, or public links.
+    validations:
+      required: false

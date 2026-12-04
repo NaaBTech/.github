@@ -43,6 +43,11 @@ profile/
 └── README.md                              # Organization profile
 .github/
 ├── dependabot.yml                         # Dependency update schedules
+├── DISCUSSION_TEMPLATE/
+│   ├── general.yml                        # Discussion form: general conversation
+│   ├── ideas.yml                          # Discussion form: ideas and proposals
+│   ├── q-a.yml                            # Discussion form: questions and answers
+│   └── show-and-tell.yml                  # Discussion form: community showcases
 ├── ISSUE_TEMPLATE/
 │   ├── bug_report.yml                     # Default issue form: bug report
 │   ├── feature_request.yml                # Default issue form: feature request
