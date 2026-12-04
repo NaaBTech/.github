@@ -18,9 +18,9 @@ This is the organization-level default. A repository may define its own support 
 | Report a defect | An **issue** in the affected repository, using the **Bug report** form |
 | Request a feature or propose a change | An **issue** in the affected repository, using the **Feature request** form |
 | Ask a question about using or configuring a project | An **issue** using the **Question** form, or **Discussions** where the repository has them enabled |
-| Report a security vulnerability | **Not** a public issue — follow [SECURITY.md](SECURITY.md) |
+| Report a security vulnerability | **Not** a public issue — follow [SECURITY.md](https://github.com/NaaBTech/.github/blob/main/SECURITY.md) |
 | Discuss an idea before writing code | An issue, or **Discussions** if it is enabled |
-| Report abusive behavior | See [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) |
+| Report abusive behavior | See [CODE_OF_CONDUCT.md](https://github.com/NaaBTech/.github/blob/main/CODE_OF_CONDUCT.md) |
 | Make a business or service inquiry | The official channels listed under [Business and Service Inquiries](#business-and-service-inquiries) |
 
 Blank issues are not accepted from contributors — please use one of the forms. Maintainers of a repository can still open a blank issue.
@@ -63,7 +63,7 @@ Security vulnerabilities are **never** reported through a public issue, pull req
 
 Use GitHub's private vulnerability reporting — the **Security** tab → **Report a vulnerability** — where it is enabled for the repository. The feature is available for **public repositories**, and only where it has been enabled for that repository, so the option may not be present everywhere.
 
-If it is not available, email **[info@naabtech.ir](mailto:info@naabtech.ir)** with the subject line `Security report — <repository>`, and follow the other routes in [SECURITY.md](SECURITY.md). That address is NaaB Tech's general contact, not a monitored security inbox, so mark the message clearly.
+If it is not available, email **[info@naabtech.ir](mailto:info@naabtech.ir)** with the subject line `Security report — <repository>`, and follow the other routes in [SECURITY.md](https://github.com/NaaBTech/.github/blob/main/SECURITY.md). That address is NaaB Tech's general contact, not a monitored security inbox, so mark the message clearly.
 
 Do not include customer data, credentials, tokens, or other confidential material in a public issue, a discussion, or a support channel. Before publishing anything publicly, allow time for the report to be reviewed and a fix to be prepared.
 
@@ -76,12 +76,12 @@ Do not include customer data, credentials, tokens, or other confidential materia
 | How to install, configure, or use a project | The repository's `README.md` and any `docs/` directory |
 | How a project is developed and released | The repository's `CONTRIBUTING.md` and release notes |
 | Organization-level standards | [The `.github` repository](https://github.com/NaaBTech/.github) |
-| Security posture and disclosure process | [SECURITY.md](SECURITY.md) |
-| Community expectations | [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) |
-| How a new repository is set up | [REPOSITORY_ONBOARDING.md](REPOSITORY_ONBOARDING.md) |
+| Security posture and disclosure process | [SECURITY.md](https://github.com/NaaBTech/.github/blob/main/SECURITY.md) |
+| Community expectations | [CODE_OF_CONDUCT.md](https://github.com/NaaBTech/.github/blob/main/CODE_OF_CONDUCT.md) |
+| How a new repository is set up | [REPOSITORY_ONBOARDING.md](https://github.com/NaaBTech/.github/blob/main/REPOSITORY_ONBOARDING.md) |
 | Product and service information | The [official website](https://naabtech.ir) |
 
-Documentation for a specific project lives with that project. If a repository's documentation is missing or out of date, that is itself a contribution opportunity — see [CONTRIBUTING.md](CONTRIBUTING.md).
+Documentation for a specific project lives with that project. If a repository's documentation is missing or out of date, that is itself a contribution opportunity — see [CONTRIBUTING.md](https://github.com/NaaBTech/.github/blob/main/CONTRIBUTING.md).
 
 ---
 

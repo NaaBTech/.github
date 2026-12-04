@@ -11,5 +11,4 @@ paths = [
   # The local override files hold values by design and are never
   # committed, so they are not part of what is scanned.
   '''(^|/)\.env(\.[^/]*)?\.local$''',
-  '''(^|/)\.env\.local$''',
 ]

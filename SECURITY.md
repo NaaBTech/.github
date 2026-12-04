@@ -42,7 +42,7 @@ The report opens a private advisory that only you and the maintainers can see. Y
 
 - GitHub's private vulnerability reporting interface is available for **public repositories** in which it has been enabled. It is not available for private or internal repositories through the web interface.
 - The feature is enabled **per repository** by an owner, maintainer, or administrator. It is not enabled organization-wide by default.
-- The private report form for this organization is [`.github/VULNERABILITY_REPORT.yml`](.github/VULNERABILITY_REPORT.yml). It is used where private reporting has been enabled, and a repository may replace it with its own form. **The form does not enable the feature** — it only customizes the questions asked once the feature is already enabled for that repository.
+- The private report form for this organization is [`.github/VULNERABILITY_REPORT.yml`](https://github.com/NaaBTech/.github/blob/main/.github/VULNERABILITY_REPORT.yml). It is used where private reporting has been enabled, and a repository may replace it with its own form. **The form does not enable the feature** — it only customizes the questions asked once the feature is already enabled for that repository.
 
 If the **Report a vulnerability** option is not present on a repository, use one of the alternatives below. This policy does not promise that the option is available in any given repository.
 
@@ -186,10 +186,10 @@ Please do not open a public issue in a NaaB Tech repository to report an upstrea
 
 ## Related Documentation
 
-- [Contributing guidelines](CONTRIBUTING.md) — how to report a non-security defect and propose a change.
-- [Support guidance](SUPPORT.md) — where to ask questions that are not security reports.
-- [Code of Conduct](CODE_OF_CONDUCT.md) — expectations for interaction in NaaB Tech spaces.
-- [Repository onboarding](REPOSITORY_ONBOARDING.md) — how private vulnerability reporting is configured for each repository.
+- [Contributing guidelines](https://github.com/NaaBTech/.github/blob/main/CONTRIBUTING.md) — how to report a non-security defect and propose a change.
+- [Support guidance](https://github.com/NaaBTech/.github/blob/main/SUPPORT.md) — where to ask questions that are not security reports.
+- [Code of Conduct](https://github.com/NaaBTech/.github/blob/main/CODE_OF_CONDUCT.md) — expectations for interaction in NaaB Tech spaces.
+- [Repository onboarding](https://github.com/NaaBTech/.github/blob/main/REPOSITORY_ONBOARDING.md) — how private vulnerability reporting is configured for each repository.
 - [GitHub: Configuring private vulnerability reporting for a repository](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository)
 - [GitHub: Reporting a vulnerability privately](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/report-privately)
 - [GitHub: Coordinated disclosure of security vulnerabilities](https://docs.github.com/en/code-security/concepts/vulnerability-reporting-and-management/coordinated-disclosure)

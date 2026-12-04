@@ -51,6 +51,7 @@ from validate_docs import (  # noqa: E402
     run_checks,
     split_link_target,
     validate_config_document,
+    validate_discussion_document,
     validate_form_document,
 )
 import update_schemas  # noqa: E402
@@ -899,11 +900,20 @@ def run():
 
     behavior += 1
     temp_root = make_temp_repo(files={
-        "doc.md": "# Title Here\n\n## A Heading With Punctuation!\n\n### Usage\n\n### Usage\n",
+        "doc.md": (
+            "# Title Here\n\n## A Heading With Punctuation!\n\n"
+            "## NaaB Tech - Guide\n\n### Usage\n\n### Usage\n"
+        ),
     })
     try:
         anchors = headings(os.path.join(temp_root, "doc.md"))
-        expected = {"title-here", "a-heading-with-punctuation", "usage", "usage-1"}
+        expected = {
+            "title-here",
+            "a-heading-with-punctuation",
+            "naab-tech---guide",
+            "usage",
+            "usage-1",
+        }
         missing = expected - anchors
         if missing:
             failures.append(
@@ -912,6 +922,21 @@ def run():
             )
     finally:
         shutil.rmtree(temp_root, ignore_errors=True)
+
+    behavior += 1
+    disc_ok, disc_err = parse_yaml_text(
+        "title: '[Idea]: '\nlabels:\n  - enhancement\n"
+        "body:\n  - type: textarea\n    id: prop\n    attributes:\n      label: Proposal\n"
+    )
+    if disc_err or validate_discussion_document("valid-discussion.yml", disc_ok, EXPECTED_LABELS):
+        failures.append(f"discussion form: valid form failed validation: {disc_err}")
+    disc_bad, disc_bad_err = parse_yaml_text(
+        "labels:\n  - nonexistent-label\nbody: []\n"
+    )
+    if disc_bad_err or not validate_discussion_document(
+        "bad-discussion.yml", disc_bad, EXPECTED_LABELS
+    ):
+        failures.append("discussion form: invalid form was unexpectedly accepted")
 
     # ------------------------------------------------------------------
     # Behavior cases: file discovery rejects links that leave the repository.

@@ -45,7 +45,6 @@ PATH_OK = "ok"
 PATH_MISSING = "missing"
 PATH_BROKEN_LINK = "broken link"
 PATH_OUTSIDE = "outside the repository"
-SCHEMA_DIR = os.path.join(ROOT, "schemas")
 
 # --------------------------------------------------------------------------
 # Schemas
@@ -477,6 +476,22 @@ def validate_config_document(name, data, schema):
     return errors
 
 
+def validate_discussion_document(name, data, expected_labels=None):
+    """Validate one GitHub Discussion category form. Returns error strings."""
+    if not isinstance(data, dict):
+        return [f"{name}: the document must be a mapping"]
+    errors = []
+    if "title" in data and not isinstance(data["title"], str):
+        errors.append(
+            f"{name}: 'title' must be a string, got {type(data['title']).__name__}"
+        )
+    if not isinstance(data.get("body"), list) or not data["body"]:
+        errors.append(f"{name}: 'body' must be a non-empty list of form fields")
+    errors.extend(boolean_key_errors(name, data))
+    errors.extend(form_rule_errors(name, data, expected_labels))
+    return errors
+
+
 def guarded(label, function, *args):
     """Run a validation function, turning an unexpected failure into an error.
 
@@ -518,7 +533,7 @@ def slugify(text):
     """Turn heading text into a GitHub-style anchor slug."""
     text = text.strip().lower()
     text = re.sub(r"[^\w\s-]", "", text, flags=re.UNICODE)
-    return re.sub(r"\s+", "-", text)
+    return re.sub(r"\s", "-", text)
 
 
 def headings(path):
@@ -882,6 +897,37 @@ def run_checks(root):
     for name in FORM_FILES:
         if name not in validated_forms:
             errors.append(f"{name}: declared as a form file but was not validated")
+
+    disc_status, disc_dir = resolve_repository_path(root, ".github/DISCUSSION_TEMPLATE")
+    if disc_status == PATH_OUTSIDE:
+        errors.append(
+            ".github/DISCUSSION_TEMPLATE: was not listed because the directory is "
+            "outside the repository"
+        )
+    elif disc_status == PATH_BROKEN_LINK:
+        errors.append(
+            ".github/DISCUSSION_TEMPLATE: was not listed because the directory is "
+            "a broken symbolic link"
+        )
+    elif disc_status == PATH_OK and os.path.isdir(disc_dir):
+        disc_names = sorted(
+            name for name in os.listdir(disc_dir)
+            if name.endswith((".yml", ".yaml"))
+        )
+        for filename in disc_names:
+            name = f".github/DISCUSSION_TEMPLATE/{filename}"
+            if name not in parsed:
+                errors.append(f"{name}: could not be parsed, so it was not validated")
+                continue
+            errors.extend(
+                guarded(
+                    name,
+                    validate_discussion_document,
+                    name,
+                    parsed[name],
+                    EXPECTED_LABELS,
+                )
+            )
 
     # Labels that are declared for the organization forms but are not used by
     # any of them are dead weight and usually mean the set has drifted.

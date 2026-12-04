@@ -2,7 +2,7 @@
 
 Thank you for your interest in contributing to NaaB Tech. This guide describes how contributions are handled across the organization's repositories, of any visibility: how to report a problem, how to propose a change, and what is expected of a pull request.
 
-Participation in this organization is governed by the [Code of Conduct](CODE_OF_CONDUCT.md).
+Participation in this organization is governed by the [Code of Conduct](https://github.com/NaaBTech/.github/blob/main/CODE_OF_CONDUCT.md).
 
 ---
 
@@ -56,7 +56,7 @@ Explain the problem before the solution. A feature request is strongest when it 
 - **Never post secrets.** API keys, passwords, private keys, and tokens must be removed. If one has been exposed, revoke it first — see [Security Considerations](#security-considerations).
 - **Use the Question form** for usage questions when the repository does not have Discussions enabled.
 - **Use Discussions** for open-ended conversation when the repository has Discussions enabled. Issues are otherwise for actionable items: defects, proposals, and tracked work.
-- **Do not use a public issue for a security vulnerability.** Follow [SECURITY.md](SECURITY.md) instead.
+- **Do not use a public issue for a security vulnerability.** Follow [SECURITY.md](https://github.com/NaaBTech/.github/blob/main/SECURITY.md) instead.
 
 ---
 
@@ -90,7 +90,7 @@ security/tighten-request-body-limits
 
 The `security/` prefix is for **ordinary, non-sensitive security work**: tightening input validation, adding a security header, improving authentication logic, reducing an exposed default, or hardening configuration. Such changes are ordinary pull requests and are reviewed and merged like any other.
 
-It is **not** the place to disclose a vulnerability. If you have found an unpatched vulnerability, do not open a public issue, branch, commit, or pull request that describes it. Follow [SECURITY.md](SECURITY.md) and let the fix be coordinated through a private security advisory first. A public security pull request must never disclose an unresolved vulnerability; if one does, it should be converted into a private advisory before it is merged.
+It is **not** the place to disclose a vulnerability. If you have found an unpatched vulnerability, do not open a public issue, branch, commit, or pull request that describes it. Follow [SECURITY.md](https://github.com/NaaBTech/.github/blob/main/SECURITY.md) and let the fix be coordinated through a private security advisory first. A public security pull request must never disclose an unresolved vulnerability; if one does, it should be converted into a private advisory before it is merged.
 
 Keep branches short-lived. Rebase or merge the default branch into your branch before requesting review if it has moved significantly.
 
@@ -170,7 +170,7 @@ issued-at claim against the current key generation.
 
 ## Security Considerations
 
-- **Report vulnerabilities privately.** Never open a public issue, pull request, or discussion for a security vulnerability. Follow [SECURITY.md](SECURITY.md).
+- **Report vulnerabilities privately.** Never open a public issue, pull request, or discussion for a security vulnerability. Follow [SECURITY.md](https://github.com/NaaBTech/.github/blob/main/SECURITY.md).
 - **Do not disclose an unresolved vulnerability in public.** Unpatched vulnerability details must not appear in a public branch name, commit message, issue, pull request, or review comment. A fix for a known vulnerability is coordinated through a private security advisory, and is made public once the fix and the disclosure timeline are agreed.
 - **Distinguish ordinary hardening from confidential remediation.** A public `security/` pull request is appropriate for a general security improvement. If the change fixes a specific vulnerability that is not yet public, keep it out of the public repository until the advisory process has completed.
 - **Do not include proof-of-concept data that is unsafe to publish.** Exploit payloads, real credentials, and customer data must not appear in an issue or pull request.
@@ -182,7 +182,7 @@ issued-at claim against the current key generation.
 
 ## Code of Conduct
 
-Participation in NaaB Tech repositories is governed by the [Code of Conduct](CODE_OF_CONDUCT.md), which is based on the [Contributor Covenant v2.1](https://www.contributor-covenant.org/version/2/1/code_of_conduct.html). Reports of unacceptable behavior are handled by the organization maintainers, as described in that document.
+Participation in NaaB Tech repositories is governed by the [Code of Conduct](https://github.com/NaaBTech/.github/blob/main/CODE_OF_CONDUCT.md), which is based on the [Contributor Covenant v2.1](https://www.contributor-covenant.org/version/2/1/code_of_conduct.html). Reports of unacceptable behavior are handled by the organization maintainers, as described in that document.
 
 ---
 

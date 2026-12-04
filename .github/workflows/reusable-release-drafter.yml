@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       config-name:
-        description: 'Path to the Release Drafter configuration file'
+        description: 'Filename of the Release Drafter configuration inside .github/'
         required: false
         type: string
         default: 'release-drafter.yml'

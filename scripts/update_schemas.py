@@ -630,7 +630,9 @@ def promote(artifacts, staging_dir, target_dir, trusted_root=None):
         succeeded = True
     except Exception as promotion_error:
         for name in reversed(promoted):
-            target = os.path.join(target_dir, name.replace("/", os.sep))
+            target = contained_path(
+                target_root, name, f"the target for {name}", allow_missing=True
+            )
             backup = backups.get(name)
             # An artifact that did not exist before the promotion has no
             # original copy, and therefore no backup to restore from.
