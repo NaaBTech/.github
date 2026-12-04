@@ -43,7 +43,7 @@ and how it is addressed. Write "None" if the change has no security impact.
 
 - [ ] This change and its description contain no undisclosed vulnerability details, so the pull request is safe to review publicly
 
-> If this pull request fixes a vulnerability that is not yet public, do not raise it here. Use a private security advisory and follow the disclosure process in [SECURITY.md](SECURITY.md).
+> If this pull request fixes a vulnerability that is not yet public, do not raise it here. Use a private security advisory and follow the disclosure process in [SECURITY.md](https://github.com/NaaBTech/.github/blob/main/SECURITY.md).
 
 ## Breaking changes
 

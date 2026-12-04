@@ -36,8 +36,9 @@ jobs:
 
       - name: Scan the commits of a pull request
         if: github.event_name == 'pull_request'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          base="${{ github.event.pull_request.base.sha }}"
-          head="${{ github.event.pull_request.head.sha }}"
-          gitleaks git --redact --no-banner --log-opts "${base}..${head}" --verbose
+          gitleaks git --redact --no-banner --log-opts "${PR_BASE}..${PR_HEAD}" --verbose

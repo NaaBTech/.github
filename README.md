@@ -115,7 +115,7 @@ Not every file in this repository applies to other organization repositories. Th
 
 | Group | Files | Applies to |
 | --- | --- | --- |
-| **Organization defaults** | `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `SECURITY.md`, `SUPPORT.md`, `PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/`, `.github/VULNERABILITY_REPORT.yml` | Every organization repository that does not define its own file of the same type |
+| **Organization defaults** | `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `SECURITY.md`, `SUPPORT.md`, `PULL_REQUEST_TEMPLATE.md`, `.github/DISCUSSION_TEMPLATE/`, `.github/ISSUE_TEMPLATE/`, `.github/VULNERABILITY_REPORT.yml` | Every organization repository that does not define its own file of the same type |
 | **Organization profile** | `profile/README.md` | The organization page on GitHub only |
 | **This repository only** | `README.md`, `REPOSITORY_ONBOARDING.md`, `.github/workflows/`, `schemas/`, `scripts/`, and the tool configuration files | The `NaaBTech/.github` repository only |
 | **Settings, not files** | Labels, private vulnerability reporting, branch protection, rulesets, code scanning, and Dependabot | Configured in GitHub, per repository or per organization |
@@ -140,7 +140,7 @@ The rules are:
 
 A repository may therefore replace any default here with something more specific, and that is an intended use — not a deviation. Individual repositories are expected to define stricter rules where their technology, audience, or release process requires it.
 
-> **Location note.** GitHub resolves default issue templates, the default funding file, and the default vulnerability-report file from the `.github` folder *inside* this repository, which is why they live under [`.github/`](.github) rather than in the root. Root-level files here are the defaults for the remaining community health file types.
+> **Location note.** GitHub resolves default discussion category forms, issue templates, and the vulnerability-report file from the `.github` folder *inside* this repository, which is why they live under [`.github/`](.github) rather than in the root. Root-level files here are the defaults for the remaining community health file types.
 
 ### What a default does not do
 
@@ -154,7 +154,7 @@ Defaults supply guidance and templates. They do not:
 
 ## Label Requirements
 
-The default issue forms apply labels automatically: `bug`, `enhancement`, and `question`.
+The default issue forms apply labels automatically: `bug`, `enhancement`, and `question`. Default discussion forms also apply `enhancement` and `question` (`ideas.yml` and `q-a.yml`).
 
 **GitHub applies a label only if a label with that name already exists in the destination repository.** A label created in this repository does not propagate to other repositories.
 
@@ -163,7 +163,7 @@ Two things are therefore required for automatic labeling to work:
 1. **The label must exist in the destination repository.** It is present in this repository, because the default forms live here.
 2. **New repositories need the labels up front.** Organization owners can configure default labels under **Organization Settings → Repository → General → Repository labels**. Default labels are included in **newly created repositories only** — adding, editing, or deleting an organization default label does not add, edit, or delete that label in existing repositories.
 
-Existing repositories in the organization therefore need `bug`, `enhancement`, and `question` created in them, or the forms will be submitted without a label. That is a repository-level action, performed by a maintainer of each repository (or automated with `scripts/sync_labels.py`). The checklist in [`REPOSITORY_ONBOARDING.md`](REPOSITORY_ONBOARDING.md) covers it.
+Existing repositories in the organization therefore need `bug`, `enhancement`, and `question` created in them, or the forms will be submitted without a label. That is a repository-level action, performed by a maintainer of each repository (or automated with `scripts/sync_labels.py` — note that running `.github/workflows/sync-labels.yml` against another repository requires configuring an `ORG_LABELS_TOKEN` secret with repository write scope). The checklist in [`REPOSITORY_ONBOARDING.md`](REPOSITORY_ONBOARDING.md) covers it.
 
 ---
 
@@ -209,7 +209,7 @@ Copyright 2026 NaaB Tech. Changing this license requires the owners' approval an
 
 ## Security Baseline
 
-The organization defaults are scanned for committed secrets on every pull request, with [gitleaks](https://github.com/gitleaks/gitleaks) pinned to one version and its checksum verified. The configuration is in [`.gitleaks.toml`](.gitleaks.toml), and the known false positives of these files are listed there with the reason for each.
+The organization defaults are scanned for committed secrets on every pull request, with [gitleaks](https://github.com/gitleaks/gitleaks) pinned to one version and its checksum verified. The configuration is in [`.gitleaks.toml`](.gitleaks.toml), which excludes `.git` metadata and uncommitted local override files (`.env*.local`).
 
 Three documents in [`drafts/`](drafts) record organization-level reviews and proposals. The organization profile proposal has been approved and published to `profile/README.md`; the remaining two do not change the security policy:
 
