@@ -18,10 +18,14 @@ Usage:
 import argparse
 import json
 import os
+import re
+import shlex
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+
+REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 # The standard NaaB Tech label set: (name, color, description)
 STANDARD_LABELS = [
@@ -58,9 +62,14 @@ STANDARD_LABELS = [
 ]
 
 
+def is_valid_repo(repo):
+    """Return True when repo matches 'owner/name'."""
+    return isinstance(repo, str) and bool(REPO_PATTERN.match(repo))
+
+
 def export_gh_commands(repo=None):
     """Output gh CLI commands to create the standard labels."""
-    target = f" --repo {repo}" if repo else ""
+    target = f" --repo {shlex.quote(repo)}" if repo else ""
     lines = [f"# Standard labels for NaaB Tech repositories{target}"]
     for label in STANDARD_LABELS:
         name = label["name"]
@@ -74,6 +83,12 @@ def export_gh_commands(repo=None):
 
 def sync_api(repo, token, dry_run=False):
     """Create or update labels via GitHub REST API."""
+    if not is_valid_repo(repo):
+        sys.stderr.write(
+            f"error: invalid repository '{repo}'. Expected 'owner/repository'.\n"
+        )
+        return 1
+
     if dry_run:
         print(f"[dry-run] Would sync {len(STANDARD_LABELS)} standard labels to {repo}:")
         for label in STANDARD_LABELS:
@@ -90,6 +105,7 @@ def sync_api(repo, token, dry_run=False):
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "NaaBTech-Label-Sync",
     }
 
@@ -153,6 +169,11 @@ def main():
     args = parser.parse_args()
 
     if args.export_gh:
+        if args.repo and not is_valid_repo(args.repo):
+            sys.stderr.write(
+                f"error: invalid repository '{args.repo}'. Expected 'owner/repository'.\n"
+            )
+            return 1
         print(export_gh_commands(args.repo))
         return 0
 

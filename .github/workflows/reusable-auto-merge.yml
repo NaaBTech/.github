@@ -126,26 +126,67 @@ jobs:
             exit 1
           fi
 
-          protected_checks=$(gh api "repos/${REPO}/branches/${BASE_BRANCH}/protection/required_status_checks" \
+          encoded_base=$(jq -rn --arg branch "${BASE_BRANCH}" '$branch | @uri')
+          classic_checks=$(gh api "repos/${REPO}/branches/${encoded_base}/protection/required_status_checks" \
             --jq '((.contexts // []) | length) + ((.checks // []) | length)' 2>/dev/null || echo "0")
-          allow_auto=$(gh api "repos/${REPO}" --jq '.allow_auto_merge // false' 2>/dev/null || echo "false")
+          ruleset_checks=$(gh api "repos/${REPO}/rules/branches/${encoded_base}" \
+            --jq '[.[] | select(.type == "required_status_checks") | (.parameters.required_status_checks // []) | length] | add // 0' 2>/dev/null || echo "0")
+          protected_checks=$(( classic_checks + ruleset_checks ))
+
+          repo_meta=$(gh api "repos/${REPO}" 2>/dev/null || echo "{}")
+          allow_auto=$(printf '%s' "${repo_meta}" | jq -r '.allow_auto_merge // false')
+          merge_flag=$(printf '%s' "${repo_meta}" | jq -r '
+            if (.allow_squash_merge // true) then "--squash"
+            elif (.allow_merge_commit // false) then "--merge"
+            elif (.allow_rebase_merge // false) then "--rebase"
+            else "--squash"
+            end
+          ')
 
           if [ "${allow_auto}" = "true" ] && [ "${protected_checks}" -gt 0 ]; then
-            echo "Protected base branch requires ${protected_checks} status check(s); enabling native auto-merge."
-            gh pr merge "${PR_NUMBER}" --repo "${REPO}" --auto --squash --delete-branch
+            echo "Protected base branch requires ${protected_checks} status check(s); enabling native auto-merge (${merge_flag})."
+            gh pr merge "${PR_NUMBER}" --repo "${REPO}" --auto "${merge_flag}" --delete-branch
             exit 0
           fi
 
-          echo "Repository has no branch-protection status checks; waiting up to ${WAIT_TIMEOUT}s for all CI checks."
+          echo "Repository has no branch-protection or ruleset status checks; waiting up to ${WAIT_TIMEOUT}s for all CI checks."
           wait_secs="${WAIT_TIMEOUT%%.*}"
+          if ! [[ "${wait_secs}" =~ ^[0-9]+$ ]]; then
+            echo "Invalid wait-timeout-seconds value: '${WAIT_TIMEOUT}'."
+            exit 1
+          fi
+          if [ "${wait_secs}" -gt 1380 ]; then
+            wait_secs=1380
+          fi
           deadline=$(( $(date +%s) + wait_secs ))
+          self_job_name="Auto-merge verified bot PR"
           sleep 15
 
+          fetch_non_self_runs() {
+            gh api --paginate "repos/${REPO}/commits/${HEAD_SHA}/check-runs?per_page=100" --jq '.check_runs[]' |
+              jq -s -c --arg self "${self_job_name}" '
+                [.[] | select(.name != $self and (.name | endswith(" / " + $self) | not))]
+              '
+          }
+
+          commit_status_state() {
+            gh api "repos/${REPO}/commits/${HEAD_SHA}/status" --jq '{
+              state: (.state // "pending"),
+              total: (.total_count // 0)
+            }' 2>/dev/null || echo '{"state":"pending","total":0}'
+          }
+
           while :; do
-            runs_json=$(gh api "repos/${REPO}/commits/${HEAD_SHA}/check-runs?per_page=100")
-            non_self=$(printf '%s' "${runs_json}" | jq -c '
-              [.check_runs[] | select(.name != "Auto-merge verified bot PR")]
-            ')
+            non_self=$(fetch_non_self_runs)
+            status_json=$(commit_status_state)
+            status_state=$(printf '%s' "${status_json}" | jq -r '.state')
+            status_total=$(printf '%s' "${status_json}" | jq -r '.total')
+
+            if [ "${status_total}" -gt 0 ] && { [ "${status_state}" = "failure" ] || [ "${status_state}" = "error" ]; }; then
+              echo "Aborting auto-merge: commit status reported '${status_state}'."
+              exit 1
+            fi
+
             total=$(printf '%s' "${non_self}" | jq 'length')
             pending=$(printf '%s' "${non_self}" | jq '[.[] | select(.status != "completed")] | length')
             failed=$(printf '%s' "${non_self}" | jq '
@@ -169,29 +210,32 @@ jobs:
               exit 1
             fi
 
-            if [ "${total}" -gt 0 ] && [ "${pending}" -eq 0 ] && [ "${succeeded}" -gt 0 ]; then
+            status_pending=0
+            if [ "${status_total}" -gt 0 ] && [ "${status_state}" = "pending" ]; then
+              status_pending=1
+            fi
+
+            if [ "${total}" -gt 0 ] && [ "${pending}" -eq 0 ] && [ "${status_pending}" -eq 0 ] && [ "${succeeded}" -gt 0 ]; then
               # Confirm once after a short settle delay that no late workflow queued.
               sleep 10
-              runs_json2=$(gh api "repos/${REPO}/commits/${HEAD_SHA}/check-runs?per_page=100")
-              pending2=$(printf '%s' "${runs_json2}" | jq '
-                [.check_runs[] | select(
-                  .name != "Auto-merge verified bot PR" and .status != "completed"
-                )] | length
-              ')
-              failed2=$(printf '%s' "${runs_json2}" | jq '
-                [.check_runs[] | select(
-                  .name != "Auto-merge verified bot PR" and
+              non_self2=$(fetch_non_self_runs)
+              status_json2=$(commit_status_state)
+              status_state2=$(printf '%s' "${status_json2}" | jq -r '.state')
+              status_total2=$(printf '%s' "${status_json2}" | jq -r '.total')
+              pending2=$(printf '%s' "${non_self2}" | jq '[.[] | select(.status != "completed")] | length')
+              failed2=$(printf '%s' "${non_self2}" | jq '
+                [.[] | select(
                   .status == "completed" and
                   (.conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped")
                 )] | length
               ')
-              if [ "${failed2}" -gt 0 ]; then
+              if [ "${failed2}" -gt 0 ] || { [ "${status_total2}" -gt 0 ] && { [ "${status_state2}" = "failure" ] || [ "${status_state2}" = "error" ]; }; }; then
                 echo "Aborting auto-merge: check failed during settle window."
                 exit 1
               fi
-              if [ "${pending2}" -eq 0 ]; then
-                echo "All ${total} check(s) passed cleanly (${succeeded} success). Merging PR #${PR_NUMBER}..."
-                gh pr merge "${PR_NUMBER}" --repo "${REPO}" --squash --delete-branch
+              if [ "${pending2}" -eq 0 ] && ! { [ "${status_total2}" -gt 0 ] && [ "${status_state2}" = "pending" ]; }; then
+                echo "All ${total} check(s) passed cleanly (${succeeded} success). Merging PR #${PR_NUMBER} (${merge_flag})..."
+                gh pr merge "${PR_NUMBER}" --repo "${REPO}" "${merge_flag}" --delete-branch
                 exit 0
               fi
             fi

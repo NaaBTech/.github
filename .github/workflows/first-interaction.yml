@@ -20,6 +20,7 @@ jobs:
     name: Welcome first-time contributor
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    if: github.event.sender.type != 'Bot'
     permissions:
       contents: read
       issues: write
