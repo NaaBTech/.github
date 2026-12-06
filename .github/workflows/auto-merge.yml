@@ -6,6 +6,7 @@ on:
       - opened
       - synchronize
       - reopened
+      - ready_for_review
 
 permissions:
   contents: read
@@ -17,6 +18,7 @@ concurrency:
 jobs:
   auto-merge:
     if: >-
+      !github.event.pull_request.draft &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       github.actor == 'dependabot[bot]' &&
       !github.event.pull_request.head.repo.fork &&
@@ -27,4 +29,5 @@ jobs:
       pull-requests: write
       checks: read
     uses: ./.github/workflows/reusable-auto-merge.yml
-    secrets: inherit
+    secrets:
+      AUTO_MERGE_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN }}

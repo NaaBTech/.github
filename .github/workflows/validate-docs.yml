@@ -77,7 +77,9 @@ jobs:
           PUSH_AFTER: ${{ github.event.after }}
         run: |
           set -euo pipefail
-          if [ "${PUSH_BEFORE}" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+          if [ "${PUSH_AFTER}" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${PUSH_AFTER}^{commit}" 2>/dev/null; then
+            echo "Push target commit is absent (e.g. branch deletion); skipping commit range scan."
+          elif [ "${PUSH_BEFORE}" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
             gitleaks git --redact --no-banner --log-opts "--all" --verbose
           else
             gitleaks git --redact --no-banner --log-opts "${PUSH_BEFORE}..${PUSH_AFTER}" --verbose

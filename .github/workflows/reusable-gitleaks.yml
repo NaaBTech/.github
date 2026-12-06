@@ -35,10 +35,29 @@ jobs:
         run: gitleaks detect --source . --no-git --redact --no-banner --verbose
 
       - name: Scan the commits of a pull request
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           gitleaks git --redact --no-banner --log-opts "${PR_BASE}..${PR_HEAD}" --verbose
+
+      - name: Scan the commits of a push
+        if: github.event_name == 'push'
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          if [ "${PUSH_AFTER}" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${PUSH_AFTER}^{commit}" 2>/dev/null; then
+            echo "Push target commit is absent (e.g. branch deletion); skipping commit range scan."
+          elif [ "${PUSH_BEFORE}" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+            gitleaks git --redact --no-banner --log-opts "--all" --verbose
+          else
+            gitleaks git --redact --no-banner --log-opts "${PUSH_BEFORE}..${PUSH_AFTER}" --verbose
+          fi
+
+      - name: Scan the full reachable history
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: gitleaks git --redact --no-banner --log-opts "--all" --verbose

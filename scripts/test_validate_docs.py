@@ -938,6 +938,50 @@ def run():
     ):
         failures.append("discussion form: invalid form was unexpectedly accepted")
 
+    # Discussion forms must reject unsupported element types (such as upload),
+    # unknown top-level keys (such as name), and elements missing attributes.
+    for disc_case, disc_yaml, expected in (
+        (
+            "discussion form with upload element",
+            "body:\n  - type: upload\n    id: files\n    attributes:\n      label: Files\n",
+            "upload",
+        ),
+        (
+            "discussion form with unknown top-level key",
+            "name: Not allowed\nbody:\n  - type: textarea\n    id: topic\n"
+            "    attributes:\n      label: Topic\n",
+            "name",
+        ),
+        (
+            "discussion form element missing attributes",
+            "body:\n  - type: textarea\n    id: topic\n",
+            "attributes",
+        ),
+    ):
+        behavior += 1
+        disc_data, disc_parse_err = parse_yaml_text(disc_yaml)
+        if disc_parse_err:
+            failures.append(f"{disc_case}: fixture failed to parse: {disc_parse_err}")
+        else:
+            disc_errors = validate_discussion_document(disc_case, disc_data, EXPECTED_LABELS)
+            if not disc_errors:
+                failures.append(f"{disc_case}: expected validation error, got none")
+            elif not any(expected.lower() in message.lower() for message in disc_errors):
+                failures.append(
+                    f"{disc_case}: expected error mentioning '{expected}', got {disc_errors}"
+                )
+
+    # Nested fenced code blocks (e.g. a 3-backtick block inside a 4-backtick
+    # block) must not leak links from inside the outer fence.
+    behavior += 1
+    nested_targets = extract_link_targets(
+        "````markdown\n```text\n[a](INNER1.md)\n```\n[b](INNER2.md)\n````\n[c](OUTER.md)\n"
+    )
+    if nested_targets != ["OUTER.md"]:
+        failures.append(
+            f"markdown links: nested fenced code block leaked links: {nested_targets}"
+        )
+
     # ------------------------------------------------------------------
     # Behavior cases: file discovery rejects links that leave the repository.
     # ------------------------------------------------------------------
@@ -2730,6 +2774,47 @@ def run():
         failures.append(
             "sync_labels: main() without token or --dry-run did not fail cleanly: "
             f"exit={missing_tok_exit} stderr={missing_tok_buf.getvalue()!r}"
+        )
+
+    behavior += 1
+    bad_repo_buf = _io.StringIO()
+    with contextlib.redirect_stderr(bad_repo_buf):
+        bad_repo_exit = sync_labels.sync_api("NaaBTech/bad/repo", token="dummy", dry_run=False)
+    if bad_repo_exit != 1 or "invalid repository" not in bad_repo_buf.getvalue():
+        failures.append(
+            f"sync_labels: invalid repo format was not rejected: {bad_repo_buf.getvalue()!r}"
+        )
+
+    behavior += 1
+
+    class _FakeResponse:
+        def __init__(self, status):
+            self.status = status
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    def patch_fallback_urlopen(request, **_kwargs):
+        if request.get_method() == "POST":
+            raise _urllib_error.HTTPError(
+                request.full_url, 422, "Unprocessable Entity", {}, None
+            )
+        return _FakeResponse(200)
+
+    _urllib_request.urlopen = patch_fallback_urlopen
+    patch_out = _io.StringIO()
+    try:
+        with contextlib.redirect_stdout(patch_out):
+            patch_exit = sync_labels.sync_api("NaaBTech/test-repo", token="dummy", dry_run=False)
+    finally:
+        _urllib_request.urlopen = orig_urlopen
+    if patch_exit != 0 or "updated: bug" not in patch_out.getvalue():
+        failures.append(
+            "sync_labels: 422 PATCH fallback failed: "
+            f"exit={patch_exit} out={patch_out.getvalue()!r}"
         )
 
     checked = negative + positive + behavior

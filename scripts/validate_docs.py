@@ -476,11 +476,40 @@ def validate_config_document(name, data, schema):
     return errors
 
 
-def validate_discussion_document(name, data, expected_labels=None):
+DISCUSSION_TYPES = ("checkboxes", "dropdown", "input", "markdown", "textarea")
+DISCUSSION_TOP_LEVEL = ("title", "labels", "body")
+
+
+def derive_discussion_schema(issue_form_schema):
+    """Derive a JSON Schema for GitHub Discussion category forms."""
+    schema = json.loads(json.dumps(issue_form_schema))
+    definitions = schema.get("definitions", {})
+    type_def = definitions.get("type")
+    if isinstance(type_def, dict) and isinstance(type_def.get("enum"), list):
+        type_def["enum"] = [value for value in type_def["enum"] if value in DISCUSSION_TYPES]
+    form_item = definitions.get("form_item")
+    if isinstance(form_item, dict) and isinstance(form_item.get("allOf"), list):
+        form_item["allOf"] = [
+            branch
+            for branch in form_item["allOf"]
+            if branch.get("if", {}).get("properties", {}).get("type", {}).get("const")
+            in DISCUSSION_TYPES
+        ]
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        schema["properties"] = {
+            key: value for key, value in properties.items() if key in DISCUSSION_TOP_LEVEL
+        }
+    schema["required"] = ["body"]
+    return schema
+
+
+def validate_discussion_document(name, data, expected_labels=None, schema=None):
     """Validate one GitHub Discussion category form. Returns error strings."""
     if not isinstance(data, dict):
         return [f"{name}: the document must be a mapping"]
-    errors = []
+    active_schema = schema if schema is not None else derive_discussion_schema(ISSUE_FORM_SCHEMA)
+    errors = schema_errors(name, data, active_schema)
     if "title" in data and not isinstance(data["title"], str):
         errors.append(
             f"{name}: 'title' must be a string, got {type(data['title']).__name__}"
@@ -516,16 +545,21 @@ def strip_code_blocks(text):
     validated as if it were real content.
     """
     kept = []
-    fence = None
-    for line in text.split("\n"):
+    fence_char = None
+    fence_len = 0
+    for line in text.replace("\r\n", "\n").split("\n"):
         stripped = line.strip()
-        if fence is None:
-            if stripped.startswith("```") or stripped.startswith("~~~"):
-                fence = stripped[:3]
+        if fence_char is None:
+            match = re.match(r"^(`{3,}|~{3,})", stripped)
+            if match:
+                fence_char = match.group(1)[0]
+                fence_len = len(match.group(1))
                 continue
             kept.append(line)
-        elif stripped.startswith(fence):
-            fence = None
+        else:
+            if re.match(rf"^{re.escape(fence_char)}{{{fence_len},}}\s*$", stripped):
+                fence_char = None
+                fence_len = 0
     return "\n".join(kept)
 
 
@@ -910,6 +944,7 @@ def run_checks(root):
             "a broken symbolic link"
         )
     elif disc_status == PATH_OK and os.path.isdir(disc_dir):
+        discussion_schema = derive_discussion_schema(schemas["issue_form"])
         disc_names = sorted(
             name for name in os.listdir(disc_dir)
             if name.endswith((".yml", ".yaml"))
@@ -926,6 +961,7 @@ def run_checks(root):
                     name,
                     parsed[name],
                     EXPECTED_LABELS,
+                    discussion_schema,
                 )
             )
 
@@ -944,6 +980,7 @@ def run_checks(root):
     errors.extend(layout_errors(root, markdown_files))
 
     linked = set()
+    heading_cache = {}
     for name, path in markdown_files.items():
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
@@ -976,11 +1013,14 @@ def run_checks(root):
                         f"{name}: link '{raw_target}' has an anchor but "
                         f"'{target}' is not a Markdown file"
                     )
-                elif anchor not in headings(markdown_files[target]):
-                    errors.append(
-                        f"{name}: link '{raw_target}' points to an anchor "
-                        f"that does not exist in '{target}'"
-                    )
+                else:
+                    if target not in heading_cache:
+                        heading_cache[target] = headings(markdown_files[target])
+                    if anchor not in heading_cache[target]:
+                        errors.append(
+                            f"{name}: link '{raw_target}' points to an anchor "
+                            f"that does not exist in '{target}'"
+                        )
 
     # Markdown that nothing links to is hard to find. The organization profile
     # README is linked from the repository root, so only documents below the

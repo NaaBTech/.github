@@ -31,6 +31,10 @@ Nothing here is application code. It is documentation and configuration, maintai
 | [`.github/ISSUE_TEMPLATE/feature_request.yml`](.github/ISSUE_TEMPLATE/feature_request.yml) | Default issue form: feature request. |
 | [`.github/ISSUE_TEMPLATE/question.yml`](.github/ISSUE_TEMPLATE/question.yml) | Default issue form: question. |
 | [`.github/ISSUE_TEMPLATE/config.yml`](.github/ISSUE_TEMPLATE/config.yml) | Default issue template chooser configuration. |
+| [`.github/DISCUSSION_TEMPLATE/general.yml`](.github/DISCUSSION_TEMPLATE/general.yml) | Default discussion form: general conversation. |
+| [`.github/DISCUSSION_TEMPLATE/ideas.yml`](.github/DISCUSSION_TEMPLATE/ideas.yml) | Default discussion form: ideas and proposals. |
+| [`.github/DISCUSSION_TEMPLATE/q-a.yml`](.github/DISCUSSION_TEMPLATE/q-a.yml) | Default discussion form: questions and answers. |
+| [`.github/DISCUSSION_TEMPLATE/show-and-tell.yml`](.github/DISCUSSION_TEMPLATE/show-and-tell.yml) | Default discussion form: community showcases. |
 | [`.github/VULNERABILITY_REPORT.yml`](.github/VULNERABILITY_REPORT.yml) | Default private vulnerability report form. |
 | [`schemas/README.md`](schemas/README.md) | Where the JSON Schemas come from, how they are licensed, and how to refresh them. |
 
@@ -231,7 +235,7 @@ Three documents in [`drafts/`](drafts) record organization-level reviews and pro
 - **No unapproved legal commitments.** Safe-harbor provisions, immunity, indemnification, response-time guarantees, and bug bounty terms are business and legal decisions. They require the organization owners' approval and, where appropriate, legal review before they are written into these files.
 - **Repository-specific rules win.** A default must stay general enough to apply across different technologies. Anything that only makes sense for one repository belongs in that repository.
 - **Change discipline.** Changes to these files follow the conventions in [`CONTRIBUTING.md`](CONTRIBUTING.md), including the branch naming and commit message conventions described there.
-- **Validate before merging.** The `Validate documentation` workflow checks YAML syntax, spelling, the Python scripts, the GitHub form schemas, required file naming, internal links, and the layout tree in this file on every pull request. The validation itself reads only files in this repository, so a third-party website outage cannot fail a documentation change. Installing the tooling still needs access to the Python and npm package registries, so a registry outage can prevent the workflow from completing setup. Run the same checks locally:
+- **Validate before merging.** The `Validate documentation` workflow checks secret scanning (`gitleaks`), YAML syntax, GitHub Actions workflows (`actionlint`), spelling, the Python scripts, the GitHub form schemas, required file naming, internal links, Markdown formatting (`markdownlint`), and the layout tree in this file on every pull request. The validation itself reads only files in this repository, so a third-party website outage cannot fail a documentation change. Installing the tooling still needs access to the Python and npm package registries, so a registry outage can prevent the workflow from completing setup. Run the same checks locally:
 
   ```bash
   python -m pip install --requirement requirements-docs.txt
