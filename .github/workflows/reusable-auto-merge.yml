@@ -126,13 +126,6 @@ jobs:
             exit 1
           fi
 
-          encoded_base=$(jq -rn --arg branch "${BASE_BRANCH}" '$branch | @uri')
-          classic_checks=$(gh api "repos/${REPO}/branches/${encoded_base}/protection/required_status_checks" \
-            --jq '((.contexts // []) | length) + ((.checks // []) | length)' 2>/dev/null || echo "0")
-          ruleset_checks=$(gh api "repos/${REPO}/rules/branches/${encoded_base}" \
-            --jq '[.[] | select(.type == "required_status_checks") | (.parameters.required_status_checks // []) | length] | add // 0' 2>/dev/null || echo "0")
-          protected_checks=$(( classic_checks + ruleset_checks ))
-
           repo_meta=$(gh api "repos/${REPO}" 2>/dev/null || echo "{}")
           allow_auto=$(printf '%s' "${repo_meta}" | jq -r '.allow_auto_merge // false')
           merge_flag=$(printf '%s' "${repo_meta}" | jq -r '
@@ -143,13 +136,17 @@ jobs:
             end
           ')
 
-          if [ "${allow_auto}" = "true" ] && [ "${protected_checks}" -gt 0 ]; then
-            echo "Protected base branch requires ${protected_checks} status check(s); enabling native auto-merge (${merge_flag})."
-            gh pr merge "${PR_NUMBER}" --repo "${REPO}" --auto "${merge_flag}" --delete-branch
-            exit 0
+          if [ "${allow_auto}" = "true" ]; then
+            if gh pr merge "${PR_NUMBER}" --repo "${REPO}" --auto "${merge_flag}" --delete-branch 2>/tmp/auto_merge.err; then
+              echo "Enabled GitHub native auto-merge (${merge_flag}) on PR #${PR_NUMBER}."
+              exit 0
+            fi
+            auto_err=$(tr '\n' ' ' < /tmp/auto_merge.err 2>/dev/null || true)
+            echo "Native auto-merge not queued (${auto_err:-unknown reason}); waiting for CI checks before merging."
+          else
+            echo "Native auto-merge disabled on repository; waiting up to ${WAIT_TIMEOUT}s for all CI checks."
           fi
 
-          echo "Repository has no branch-protection or ruleset status checks; waiting up to ${WAIT_TIMEOUT}s for all CI checks."
           wait_secs="${WAIT_TIMEOUT%%.*}"
           if ! [[ "${wait_secs}" =~ ^[0-9]+$ ]]; then
             echo "Invalid wait-timeout-seconds value: '${WAIT_TIMEOUT}'."
@@ -165,7 +162,7 @@ jobs:
           fetch_non_self_runs() {
             gh api --paginate "repos/${REPO}/commits/${HEAD_SHA}/check-runs?per_page=100" --jq '.check_runs[]' |
               jq -s -c --arg self "${self_job_name}" '
-                [.[] | select(.name != $self and (.name | endswith(" / " + $self) | not))]
+                [.[] | select(.name != $self and .name != "auto-merge" and (.name | endswith(" / " + $self) | not))]
               '
           }
 
