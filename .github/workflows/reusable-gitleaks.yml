@@ -4,6 +4,9 @@ on:
   workflow_call:
 
 # The reusable workflow only reads the caller repository.
+# The pinned gitleaks install and the pull-request range handling below are
+# duplicated in validate-docs.yml (this repository's own workflow, which is
+# deliberately not reusable); keep the two copies in sync when either changes.
 permissions:
   contents: read
 
@@ -39,8 +42,21 @@ jobs:
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          if ! git cat-file -e "${PR_HEAD}^{commit}" 2>/dev/null; then
+            if [ -n "${PR_NUMBER}" ] && [ -n "${GITHUB_TOKEN}" ]; then
+              GIT_TERMINAL_PROMPT=0 git -c credential.helper='' \
+                -c credential.helper='!f() { printf "username=x-access-token\npassword="; printenv GITHUB_TOKEN; }; f' \
+                fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
+            fi
+          fi
+          if ! git cat-file -e "${PR_BASE}^{commit}" 2>/dev/null || ! git cat-file -e "${PR_HEAD}^{commit}" 2>/dev/null; then
+            echo "::error::Pull request commit range ${PR_BASE}..${PR_HEAD} is not available in git history."
+            exit 1
+          fi
           gitleaks git --redact --no-banner --log-opts "${PR_BASE}..${PR_HEAD}" --verbose
 
       - name: Scan the commits of a push

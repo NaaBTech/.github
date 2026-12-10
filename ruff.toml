@@ -4,6 +4,12 @@
 # the simplifications and the Python-version upgrades that do not change
 # behavior. The line length is 100 characters, which leaves room for the long
 # error messages the validator produces.
+#
+# Only `ruff check` is enforced (in pre-commit and in the validate-docs
+# workflow); `ruff format` is deliberately not applied, because the scripts
+# are hand-formatted at this width -- including aligned trailing comments
+# that the formatter would collapse. Do not run `ruff format` on scripts/
+# as a drive-by change.
 
 line-length = 100
 target-version = "py313"

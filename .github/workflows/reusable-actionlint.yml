@@ -20,6 +20,7 @@ jobs:
         with:
           persist-credentials: false
 
+      # Duplicated in validate-docs.yml; keep the pin and checksum in sync.
       - name: Lint workflows with actionlint (SHA-256 verified)
         shell: bash
         run: |

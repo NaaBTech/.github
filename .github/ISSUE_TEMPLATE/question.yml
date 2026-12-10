@@ -64,3 +64,13 @@ body:
       description: Optional. Anything else that would help someone answer the question.
     validations:
       required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I have searched the existing discussions and documentation, and checked that this is not a defect or a feature request.
+        - label: I have removed credentials, tokens, and personal data from everything above.
+        - label: I have read the Code of Conduct and agree to follow it.
+          required: true

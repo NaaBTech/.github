@@ -3,12 +3,17 @@
 # is reviewed like any other change rather than merged blindly.
 version: 2
 
+# Updates are held back for seven days after release so that a compromised
+# or mistagged release is not auto-merged within hours of appearing; the
+# reusable auto-merge workflow only merges patch/minor updates.
 updates:
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "build"
     groups:
@@ -20,6 +25,8 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "build"
   - package-ecosystem: pip
@@ -27,5 +34,7 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "build"

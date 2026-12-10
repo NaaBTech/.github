@@ -16,6 +16,11 @@ repos:
     hooks:
       - id: codespell
         args: [--check-hidden]
+        # Files passed explicitly to the hook bypass the skip list in
+        # .codespellrc, so the upstream texts and the lockfile are excluded
+        # here as well; without this the hook fails on upstream wording
+        # that the repository deliberately does not edit.
+        exclude: ^(schemas/github-issue-forms\.json|schemas/github-vulnerability-report-form\.json|schemas/github-issue-config\.json|schemas/third-party/|package-lock\.json)
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.6

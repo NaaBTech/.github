@@ -6,7 +6,8 @@ and 'question'. GitHub applies a label only if it already exists in the
 destination repository.
 
 This tool helps organization maintainers audit or create the standard label
-set in any NaaB Tech repository using either GitHub API or the GitHub CLI (gh).
+set in any NaaB Tech repository through the GitHub API, and can export the
+equivalent GitHub CLI (gh) commands instead of calling the API.
 
 Usage:
     python scripts/sync_labels.py --dry-run
@@ -25,7 +26,29 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+EXPECTED_OWNER = "naabtech"
+REPO_NAME_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects, so the Authorization header is never forwarded.
+
+    The default redirect handler copies request headers -- including the
+    bearer token -- to the redirect target and can turn a POST into a GET
+    that answers 200 without creating anything. The labels endpoint never
+    needs a redirect, so a 3xx is surfaced as an error instead.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_API_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
+def _open(request, timeout=30):
+    """Open one API request without following redirects."""
+    return _API_OPENER.open(request, timeout=timeout)
 
 # The standard NaaB Tech label set: (name, color, description)
 STANDARD_LABELS = [
@@ -59,12 +82,70 @@ STANDARD_LABELS = [
         "color": "0366d6",
         "description": "Pull requests that update dependency files or tooling.",
     },
+    {
+        "name": "major",
+        "color": "d93f0b",
+        "description": "Breaking change; the next release is a major version bump.",
+    },
+    {
+        "name": "breaking-change",
+        "color": "b60205",
+        "description": "Contains a breaking API or behavior change.",
+    },
+    {
+        "name": "minor",
+        "color": "fbca04",
+        "description": "Backward-compatible feature; the next release is a minor version bump.",
+    },
+    {
+        "name": "patch",
+        "color": "0e8a16",
+        "description": "Bug fix or small change; the next release is a patch version bump.",
+    },
 ]
 
 
 def is_valid_repo(repo):
-    """Return True when repo matches 'owner/name'."""
-    return isinstance(repo, str) and bool(REPO_PATTERN.match(repo))
+    """Return True when repo is an 'owner/repository' of this organization.
+
+    The owner must be the NaaB Tech organization (in any letter case): this
+    tool holds an organization-scoped token and must never be pointed at
+    another owner's repository. The name must be one a GitHub repository can
+    actually have -- in particular not '.' or '..', which would turn the
+    API URL into a dot-segment traversal instead of a clean rejection.
+    """
+    if not isinstance(repo, str):
+        return False
+    parts = repo.split("/")
+    if len(parts) != 2:
+        return False
+    owner, name = parts
+    if owner.casefold() != EXPECTED_OWNER:
+        return False
+    if not 1 <= len(name) <= 100:
+        return False
+    if name in (".", "..") or name.endswith(".") or name.lower().endswith(".git"):
+        return False
+    return REPO_NAME_PATTERN.fullmatch(name) is not None
+
+
+def _error_detail(exc):
+    """One-line, token-free description of an HTTP error for stderr."""
+    parts = [f"HTTP {exc.code} {exc.reason}".strip()]
+    try:
+        body = exc.read()
+    except (AttributeError, OSError, ValueError):
+        body = b""
+    if body:
+        text = " ".join(body.decode("utf-8", errors="replace").split())
+        if text:
+            parts.append(text[:300])
+    headers = getattr(exc, "headers", None) or {}
+    for header in ("Retry-After", "X-RateLimit-Remaining", "X-RateLimit-Reset"):
+        value = headers.get(header) if hasattr(headers, "get") else None
+        if value:
+            parts.append(f"{header}: {value}")
+    return "; ".join(parts)
 
 
 def export_gh_commands(repo=None):
@@ -109,34 +190,69 @@ def sync_api(repo, token, dry_run=False):
         "User-Agent": "NaaBTech-Label-Sync",
     }
 
-    url = f"https://api.github.com/repos/{repo}/labels"
+    owner, name = repo.split("/", 1)
+    url = (
+        f"https://api.github.com/repos/{urllib.parse.quote(owner, safe='')}/"
+        f"{urllib.parse.quote(name, safe='')}/labels"
+    )
+    fatal_codes = (401, 403, 429)
     success = 0
     for label in STANDARD_LABELS:
         payload = json.dumps(label).encode("utf-8")
         req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                if resp.status in (200, 201):
-                    print(f"created: {label['name']}")
-                    success += 1
+            with _open(req, timeout=30) as resp:
+                status = resp.status
         except urllib.error.HTTPError as exc:
-            if exc.code == 422:
-                # Label already exists; update it via PATCH.
-                patch_url = f"{url}/{urllib.parse.quote(label['name'])}"
+            detail = _error_detail(exc)
+            if exc.code == 422 and "already_exists" in detail.lower():
+                # The label already exists; update it via PATCH. The update
+                # endpoint takes new_name/color/description, not name.
+                patch_payload = json.dumps(
+                    {
+                        "new_name": label["name"],
+                        "color": label["color"],
+                        "description": label["description"],
+                    }
+                ).encode("utf-8")
+                patch_url = f"{url}/{urllib.parse.quote(label['name'], safe='')}"
                 patch_req = urllib.request.Request(
-                    patch_url, data=payload, headers=headers, method="PATCH"
+                    patch_url, data=patch_payload, headers=headers, method="PATCH"
                 )
                 try:
-                    with urllib.request.urlopen(patch_req, timeout=30) as patch_resp:
-                        if patch_resp.status == 200:
-                            print(f"updated: {label['name']}")
-                            success += 1
-                except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as patch_exc:
+                    with _open(patch_req, timeout=30) as patch_resp:
+                        patch_status = patch_resp.status
+                except urllib.error.HTTPError as patch_exc:
+                    patch_detail = _error_detail(patch_exc)
+                    sys.stderr.write(f"failed to update {label['name']}: {patch_detail}\n")
+                    if patch_exc.code in fatal_codes:
+                        break
+                    continue
+                except (urllib.error.URLError, TimeoutError) as patch_exc:
                     sys.stderr.write(f"failed to update {label['name']}: {patch_exc}\n")
-            else:
-                sys.stderr.write(f"failed to create {label['name']}: {exc}\n")
+                    continue
+                if patch_status == 200:
+                    print(f"updated: {label['name']}")
+                    success += 1
+                else:
+                    sys.stderr.write(
+                        f"failed to update {label['name']}: unexpected HTTP {patch_status}\n"
+                    )
+                continue
+            sys.stderr.write(f"failed to create {label['name']}: {detail}\n")
+            if exc.code in fatal_codes:
+                sys.stderr.write("stopping: the error above affects every remaining label\n")
+                break
         except (urllib.error.URLError, TimeoutError) as exc:
             sys.stderr.write(f"failed to create {label['name']}: {exc}\n")
+        else:
+            if status in (200, 201):
+                print(f"created: {label['name']}")
+                success += 1
+            else:
+                sys.stderr.write(
+                    f"failed to create {label['name']}: unexpected HTTP {status}\n"
+                )
 
     print(f"\nSynced {success}/{len(STANDARD_LABELS)} labels to {repo}.")
     return 0 if success == len(STANDARD_LABELS) else 1

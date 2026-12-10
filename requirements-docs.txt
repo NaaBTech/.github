@@ -1,5 +1,8 @@
 # Tooling pinned for the documentation validation workflow.
 # These versions are the ones the workflow is known to pass with.
+# Requires Python 3.13: the hashed closure below is complete for 3.13
+# (for example it needs no typing-extensions pin there) and is not a
+# universal lock for older interpreters.
 # Pinned with cryptographic SHA256 hashes for OpenSSF Scorecard compliance.
 #
 # jsonschema is used to validate the organization's issue forms and
