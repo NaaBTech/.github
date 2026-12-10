@@ -19,10 +19,12 @@ Usage:
 Exit code is 0 when no errors were found, 1 otherwise.
 """
 
+import html
 import json
 import os
 import re
 import sys
+import unicodedata
 import urllib.parse
 
 try:
@@ -126,8 +128,14 @@ def load_schema(root, relative):
         )
     if status != PATH_OK:
         raise SystemExit(f"schema {relative} cannot be used: it is {status}")
-    with open(resolved, encoding="utf-8") as handle:
-        schema = json.load(handle)
+    if not os.path.isfile(resolved):
+        raise SystemExit(f"schema {relative} cannot be used: it is not a regular file")
+    try:
+        # utf-8-sig also tolerates a byte-order mark, which some editors add.
+        with open(resolved, encoding="utf-8-sig") as handle:
+            schema = json.load(handle)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"schema {relative} could not be read as JSON: {exc}") from exc
     try:
         schema_validator(schema).check_schema(schema)
     except Exception as exc:  # noqa: BLE001
@@ -229,17 +237,28 @@ BOOLEAN_KEY_NAMES = {
 # Option values that YAML 1.1 readers parse as booleans.
 BOOLEAN_LIKE = {"y", "n", "yes", "no", "true", "false", "on", "off"}
 
+# Element types that accept user input in an issue or discussion form. A
+# `markdown` element is display-only; any other unknown type is rejected by
+# the schema and must not count as the required input field either.
+INPUT_TYPES = {"checkboxes", "dropdown", "input", "textarea", "upload"}
+
 ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 
-# Inline Markdown links: [text](target) where the target may be wrapped in
-# angle brackets, and may be followed by a title.
-INLINE_LINK_PATTERN = re.compile(
-    r"(?<!!)\[(?:[^\]\\]|\\.)*\]\(\s*(<[^>]*>|[^)\s]*)(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"
+# Inline Markdown links are extracted by _inline_link_targets() below: a
+# scanner rather than a pattern, because link text may nest brackets and a
+# target may contain balanced parentheses.
+
+# Reference-style link definitions: [label]: target. Footnote definitions
+# ([^1]: ...) are not links, so a label starting with '^' is excluded.
+REFERENCE_LINK_PATTERN = re.compile(
+    r"^[ \t]{0,3}\[(?!\^)(?:[^\]\\]|\\.)+\]:[ \t]*(<[^>]*>|\S+)", re.MULTILINE
 )
 
-# Reference-style link definitions: [label]: target
-REFERENCE_LINK_PATTERN = re.compile(
-    r"^[ \t]{0,3}\[(?:[^\]\\]|\\.)+\]:[ \t]*(<[^>]*>|\S+)", re.MULTILINE
+# HTML links and images, whose targets are files in the repository too.
+HTML_LINK_PATTERN = re.compile(
+    r"<(?:a\b[^>]*?(?<![A-Za-z0-9_-])href|img\b[^>]*?(?<![A-Za-z0-9_-])src)"
+    r"\s*=\s*(?:\"([^\"]*)\"|'([^']*)')",
+    re.IGNORECASE,
 )
 
 # --------------------------------------------------------------------------
@@ -292,6 +311,10 @@ def parse_yaml_text(text):
     """Parse YAML text. Returns (data, error_message). error_message is None on success."""
     try:
         return yaml.load(text, Loader=UniqueKeyLoader), None
+    except RecursionError as exc:
+        # Pathologically nested flow collections exhaust the parser stack;
+        # that is a document problem to report, not a crash.
+        return None, f"YAML parse error: document is nested too deeply ({exc})"
     except yaml.YAMLError as exc:
         return None, "YAML parse error: " + str(exc).replace("\n", " ")
 
@@ -332,6 +355,21 @@ def boolean_key_errors(name, data):
     return errors
 
 
+def normalize_labels(value):
+    """Return the labels of a form's `labels` value as a list of strings.
+
+    GitHub accepts `labels` both as a list and as a comma-delimited string
+    (the vendored schemas allow both), so the two spellings are normalized
+    to one list: string entries are stripped and empty entries dropped.
+    Returns None when the value is neither form.
+    """
+    if isinstance(value, str):
+        return [entry.strip() for entry in value.split(",") if entry.strip()]
+    if isinstance(value, list):
+        return list(value)
+    return None
+
+
 def form_rule_errors(name, data, expected_labels=None):
     """Organization-specific form rules that a JSON Schema cannot express.
 
@@ -344,10 +382,11 @@ def form_rule_errors(name, data, expected_labels=None):
 
     labels = data.get("labels")
     if labels is not None and expected_labels is not None:
-        if not isinstance(labels, list):
-            errors.append(f"{name}: 'labels' must be a list")
+        normalized = normalize_labels(labels)
+        if normalized is None:
+            errors.append(f"{name}: 'labels' must be a list or a comma-delimited string")
         else:
-            for index, label in enumerate(labels):
+            for index, label in enumerate(normalized):
                 if not isinstance(label, str):
                     errors.append(
                         f"{name}: labels[{index}]: must be a string, got {type(label).__name__}"
@@ -358,9 +397,12 @@ def form_rule_errors(name, data, expected_labels=None):
                         f"organization forms ({sorted(expected_labels)}). It must exist in every "
                         "repository that uses the form."
                     )
+            seen = [label for label in normalized if isinstance(label, str)]
+            if len(set(seen)) != len(seen):
+                errors.append(f"{name}: labels are not unique: {seen}")
 
     name_value = data.get("name")
-    if isinstance(name_value, str) and len(name_value) < 4:
+    if isinstance(name_value, str) and len(name_value.strip()) < 4:
         errors.append(f"{name}: 'name' must be more than 3 characters")
 
     body = data.get("body")
@@ -378,7 +420,7 @@ def form_rule_errors(name, data, expected_labels=None):
         if not isinstance(attributes, dict):
             attributes = {}
 
-        if item_type != "markdown":
+        if item_type in INPUT_TYPES:
             inputs += 1
             label = attributes.get("label")
             if isinstance(label, str) and label.strip():
@@ -395,8 +437,9 @@ def form_rule_errors(name, data, expected_labels=None):
                     errors.append(
                         f"{where}: id '{item_id}' may only contain letters, numbers, '-' and '_'"
                     )
-                # Only valid, hashable identifiers take part in duplicate detection.
-                ids.append(item_id)
+                else:
+                    # Only valid identifiers take part in duplicate detection.
+                    ids.append(item_id)
 
         if item_type == "markdown" and "id" in item:
             errors.append(f"{where}: a markdown element must not declare an id")
@@ -405,25 +448,48 @@ def form_rule_errors(name, data, expected_labels=None):
 
         if item_type in ("dropdown", "checkboxes"):
             options = attributes.get("options")
+            if item_type == "dropdown" and isinstance(options, list):
+                default = attributes.get("default")
+                if (
+                    isinstance(default, int)
+                    and not isinstance(default, bool)
+                    and not 0 <= default < len(options)
+                ):
+                    errors.append(
+                        f"{where}: default {default} is out of range for "
+                        f"{len(options)} option(s)"
+                    )
             if isinstance(options, list):
-                texts = []
+                # Each entry is (text, was_a_yaml_string). A quoted "yes"
+                # arrives as a string and is a legitimate option; an
+                # unquoted yes arrives as the boolean True and is not.
+                entries = []
                 for option in options:
                     if isinstance(option, str):
-                        texts.append(option)
+                        entries.append((option, True))
                     elif isinstance(option, dict):
+                        if "label" not in option or option.get("label") is None:
+                            continue
                         label = option.get("label")
-                        texts.append(label if isinstance(label, str) else str(label))
+                        if isinstance(label, str):
+                            entries.append((label, True))
+                        else:
+                            entries.append((str(label), False))
                     else:
                         # A bare scalar here is already a YAML type error, and a
                         # boolean is the case worth reporting explicitly.
-                        texts.append(str(option))
-                if len(set(texts)) != len(texts):
+                        entries.append((str(option), False))
+                texts = [text for text, _was_string in entries]
+                if any(not text.strip() for text in texts):
+                    errors.append(f"{where}: option labels must not be empty")
+                stripped_texts = [text.strip() for text in texts]
+                if len(set(stripped_texts)) != len(stripped_texts):
                     errors.append(f"{where}: option labels are not unique")
-                for text in texts:
+                for text, was_string in entries:
                     lowered = text.strip().lower()
                     if lowered == "none":
                         errors.append(f"{where}: options must not include the reserved word 'none'")
-                    if lowered in BOOLEAN_LIKE:
+                    if not was_string and lowered in BOOLEAN_LIKE:
                         errors.append(
                             f"{where}: option '{text}' is parsed as a boolean "
                             "by YAML; quote it"
@@ -446,6 +512,14 @@ def validate_form_document(name, data, schema, expected_labels=None):
     return errors
 
 
+def _is_valid_contact_url(url):
+    """True when url is a whitespace-free http(s) URL with a host."""
+    if not url or any(char.isspace() or ord(char) < 0x20 for char in url):
+        return False
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme.lower() in ("http", "https") and bool(parts.hostname)
+
+
 def validate_config_document(name, data, schema):
     """Validate the issue template chooser configuration. Returns error strings.
 
@@ -462,10 +536,10 @@ def validate_config_document(name, data, schema):
                     errors.append(f"{name}: contact_links[{index}]: must be a mapping")
                     continue
                 url = link.get("url")
-                if isinstance(url, str) and not re.match(r"^https?://", url):
+                if isinstance(url, str) and not _is_valid_contact_url(url):
                     errors.append(
-                        f"{name}: contact_links[{index}]: url must start with http:// or https:// "
-                        f"(got '{url}')"
+                        f"{name}: contact_links[{index}]: url must be a valid http:// or "
+                        f"https:// URL (got '{url}')"
                     )
                 about = link.get("about")
                 if isinstance(about, str) and len(about) > 1024:
@@ -492,8 +566,11 @@ def derive_discussion_schema(issue_form_schema):
         form_item["allOf"] = [
             branch
             for branch in form_item["allOf"]
-            if branch.get("if", {}).get("properties", {}).get("type", {}).get("const")
-            in DISCUSSION_TYPES
+            if isinstance(branch, dict)
+            and isinstance(branch.get("if"), dict)
+            and isinstance(branch["if"].get("properties"), dict)
+            and isinstance(branch["if"]["properties"].get("type"), dict)
+            and branch["if"]["properties"]["type"].get("const") in DISCUSSION_TYPES
         ]
     properties = schema.get("properties")
     if isinstance(properties, dict):
@@ -508,7 +585,9 @@ def validate_discussion_document(name, data, expected_labels=None, schema=None):
     """Validate one GitHub Discussion category form. Returns error strings."""
     if not isinstance(data, dict):
         return [f"{name}: the document must be a mapping"]
-    active_schema = schema if schema is not None else derive_discussion_schema(ISSUE_FORM_SCHEMA)
+    active_schema = schema
+    if active_schema is None:
+        active_schema = derive_discussion_schema(_lazy_schema("ISSUE_FORM_SCHEMA"))
     errors = schema_errors(name, data, active_schema)
     if "title" in data and not isinstance(data["title"], str):
         errors.append(
@@ -539,33 +618,137 @@ def guarded(label, function, *args):
 
 
 def strip_code_blocks(text):
-    """Remove fenced code blocks so their contents are not parsed as Markdown.
+    """Remove fenced and indented code blocks so their contents are not parsed as Markdown.
 
     Without this, a link or heading inside an example block would be
-    validated as if it were real content.
+    validated as if it were real content. Removed lines are replaced with
+    empty lines so vertical separation between blocks is preserved.
     """
     kept = []
     fence_char = None
     fence_len = 0
+    previous_blank = True
+    in_indented_code = False
     for line in text.replace("\r\n", "\n").split("\n"):
         stripped = line.strip()
+        if fence_char is None and not stripped:
+            kept.append(line)
+            previous_blank = True
+            in_indented_code = False
+            continue
+        if fence_char is None:
+            expanded = line.expandtabs(4)
+            indented = expanded.startswith("    ")
+            marker_start = stripped.startswith(("#", "-", "*", "+", ">"))
+            if indented and (previous_blank or in_indented_code) and not marker_start:
+                # An indented code block: a paragraph cannot be interrupted
+                # by one, so only a line following a blank line (or another
+                # indented-code line) starts one. List markers are excluded
+                # so a nested list item is still read as content.
+                in_indented_code = True
+                previous_blank = False
+                kept.append("")
+                continue
+            in_indented_code = False
+        previous_blank = False
         if fence_char is None:
             match = re.match(r"^(`{3,}|~{3,})", stripped)
             if match:
-                fence_char = match.group(1)[0]
-                fence_len = len(match.group(1))
+                candidate_char = match.group(1)[0]
+                candidate_len = len(match.group(1))
+                # Per CommonMark, a backtick info string cannot contain backticks;
+                # an inline span like ```code``` on one line is not a fence.
+                if candidate_char == "`" and "`" in stripped[candidate_len:]:
+                    kept.append(line)
+                    continue
+                fence_char = candidate_char
+                fence_len = candidate_len
+                kept.append("")
                 continue
             kept.append(line)
         else:
+            kept.append("")
             if re.match(rf"^{re.escape(fence_char)}{{{fence_len},}}\s*$", stripped):
                 fence_char = None
                 fence_len = 0
     return "\n".join(kept)
 
 
+def _find_closing_backticks(text, start, run_len):
+    """Return the end index of a matching closing backtick run, or None.
+
+    Matches a run of exact length ``run_len`` within the same paragraph
+    (stops before a blank line).
+    """
+    index = start
+    length = len(text)
+    while index < length:
+        if text[index] == "\n":
+            probe = index + 1
+            while probe < length and text[probe] in " \t\r":
+                probe += 1
+            if probe < length and text[probe] == "\n":
+                return None
+            index += 1
+            continue
+        if text[index] != "`":
+            index += 1
+            continue
+        end = index
+        while end < length and text[end] == "`":
+            end += 1
+        if end - index == run_len:
+            return end
+        index = end
+    return None
+
+
+def strip_inline_code(text):
+    """Blank out inline code spans so links inside them are not extracted.
+
+    A code span opens with an unescaped run of backticks and closes with a
+    run of the exact same length within the same paragraph. Characters inside
+    a span are replaced with spaces (newlines preserved) so line structure --
+    and therefore reference-style link definitions -- stays intact for the
+    patterns that run afterwards.
+    """
+    result = []
+    index = 0
+    while index < len(text):
+        if text[index] != "`" or _preceded_by_escape(text, index):
+            result.append(text[index])
+            index += 1
+            continue
+        end = index
+        while end < len(text) and text[end] == "`":
+            end += 1
+        span_end = _find_closing_backticks(text, end, end - index)
+        if span_end is None:
+            result.append(text[index:end])
+            index = end
+            continue
+        result.append("".join("\n" if char == "\n" else " " for char in text[index:span_end]))
+        index = span_end
+    return "".join(result)
+
+
+def _heading_text(raw):
+    """Reduce raw heading Markdown to the text GitHub renders for it."""
+    # Strip closing ATX hashes and HTML tags before unescaping entities so
+    # escaped forms such as '&lt;T&gt;' are not removed as HTML tags.
+    text = re.sub(r"\s+#+\s*$", "", raw.strip())
+    text = re.sub(r"<[^>]+>", "", text)
+    text = html.unescape(text)
+    text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"\[([^\]]*)\]\[[^\]]*\]", r"\1", text)
+    return text
+
+
 def slugify(text):
     """Turn heading text into a GitHub-style anchor slug."""
-    text = text.strip().lower()
+    text = _heading_text(text).lower()
+    text = unicodedata.normalize("NFC", text)
     text = re.sub(r"[^\w\s-]", "", text, flags=re.UNICODE)
     return re.sub(r"\s", "-", text)
 
@@ -575,27 +758,51 @@ def headings(path):
 
     GitHub gives a repeated heading a numeric suffix, so the second '## Usage'
     becomes '#usage-1'. The same rule is applied here so that a link to
-    either occurrence is accepted.
+    either occurrence is accepted. Both ATX (`## Title`, up to three leading
+    spaces, optional closing sequence) and Setext (`Title` underlined with
+    `=` or `-`) headings are recognized.
     """
     with open(path, encoding="utf-8") as handle:
         text = handle.read()
     anchors = set()
     counts = {}
-    for line in strip_code_blocks(text).split("\n"):
-        match = re.match(r"^(#{1,6})\s+(.*)$", line)
+
+    def record(raw_text):
+        base = slugify(raw_text)
+        if not base:
+            return
+        seen = counts.get(base, 0)
+        counts[base] = seen + 1
+        anchors.add(base if seen == 0 else f"{base}-{seen}")
+
+    lines = strip_code_blocks(text).split("\n")
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        match = re.match(r"^ {0,3}(?:>[ \t]?)*(#{1,6})\s+(.*)$", line)
         if match:
-            base = slugify(match.group(2))
-            if not base:
-                continue
-            seen = counts.get(base, 0)
-            counts[base] = seen + 1
-            anchors.add(base if seen == 0 else f"{base}-{seen}")
+            record(match.group(2))
+            index += 1
+            continue
+        # Setext: a text line underlined by '=' (level 1) or '-' (level 2).
+        following = lines[index + 1] if index + 1 < len(lines) else ""
+        if (
+            line.strip()
+            and not line.lstrip().startswith(("#", ">", "-", "*", "+", "|"))
+            and re.match(r"^ {0,3}(=+|-+)\s*$", following)
+        ):
+            record(line)
+            index += 2
+            continue
+        index += 1
     return anchors
 
 
 # Directories that are never part of the validated content.
 EXCLUDED_DIRECTORIES = {
     ".git",
+    ".venv",
+    "venv",
     "node_modules",
     "__pycache__",
     ".ruff_cache",
@@ -647,14 +854,25 @@ def repo_files(root, suffixes=None):
                 rejected.append((relative, "points to a target that does not exist"))
                 continue
             if status == PATH_MISSING:
+                rejected.append((relative, "no longer exists"))
                 continue
             if os.path.isdir(resolved):
-                if (name in EXCLUDED_DIRECTORIES
-                        or name.startswith(EXCLUDED_DIRECTORY_PREFIXES)):
+                parent = relative.rsplit("/", 1)[0] if "/" in relative else ""
+                # The schema updater's working directories live in schemas/;
+                # the same names anywhere else are content, not tooling.
+                tool_directory = parent == "schemas" and name.startswith(
+                    EXCLUDED_DIRECTORY_PREFIXES
+                )
+                if name in EXCLUDED_DIRECTORIES or tool_directory:
+                    continue
+                if resolved in chain:
+                    rejected.append((relative, "is a symbolic-link cycle"))
                     continue
                 walk(resolved, chain, shown)
                 continue
-            if suffixes is None or name.endswith(suffixes):
+            if suffixes is None or name.lower().endswith(
+                tuple(suffix.lower() for suffix in suffixes)
+            ):
                 found.append((resolved, relative))
 
     walk(root, frozenset(), "")
@@ -689,14 +907,15 @@ def parse_layout_tree(text):
             rest = raw[name_start:].strip()
         if not rest or rest.startswith("#"):
             continue
-        depth = name_start // 4
         name = rest.split("  #")[0].strip().rstrip("/")
         if not name:
             continue
-        stack = [entry for entry in stack if entry[0] < depth]
+        # Parenthood follows the marker column, so a tree indented by two
+        # spaces nests the same way as one indented by four.
+        stack = [entry for entry in stack if entry[0] < name_start]
         parent = "".join(entry[1] + "/" for entry in stack)
         paths.add((parent + name).rstrip("/"))
-        stack.append((depth, name))
+        stack.append((name_start, name))
     return paths
 
 
@@ -710,17 +929,31 @@ def layout_errors(root, markdown_files):
     readme = markdown_files.get("README.md")
     if readme is None:
         return errors
-    with open(readme, encoding="utf-8") as handle:
-        text = handle.read()
+    try:
+        with open(readme, encoding="utf-8") as handle:
+            text = handle.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        return [f"README.md: could not be read for the layout check: {exc}"]
     described = set()
-    for block in re.findall(r"```text\n(.*?)```", text, re.S):
+    fence_pattern = re.compile(
+        r"^[ \t]*(```+|~~~+)[ \t]*text[ \t]*\n(.*?)^[ \t]*\1[ \t]*$",
+        re.MULTILINE | re.DOTALL,
+    )
+    for match in fence_pattern.finditer(text):
+        block = match.group(2)
         if "\u251c\u2500\u2500 " not in block and "\u2514\u2500\u2500 " not in block:
             continue
         described |= parse_layout_tree(block)
     if not described:
+        if "\u251c\u2500\u2500 " in text or "\u2514\u2500\u2500 " in text:
+            errors.append(
+                "README.md: a layout tree is present but its fenced block was not recognized"
+            )
         return errors
 
     files = {name for _path, name in repo_files(root, None)[0]}
+    # The schema updater's lock file is a working file, not repository content.
+    files.discard("schemas/.naabtech-update.lock")
     directories = set()
     for name in files:
         parts = name.split("/")
@@ -741,8 +974,10 @@ def required_file_status(root, relative):
     directory is a symbolic link pointing outside the repository is reported
     as unusable and is never opened.
     """
-    status, _resolved = resolve_repository_path(root, relative)
+    status, resolved = resolve_repository_path(root, relative)
     if status == PATH_OK:
+        if not os.path.isfile(resolved):
+            return False, "is not a regular file"
         return True, ""
     if status == PATH_MISSING:
         return False, "is missing"
@@ -751,18 +986,93 @@ def required_file_status(root, relative):
     return False, "is a symbolic link pointing outside the repository"
 
 
+def _preceded_by_escape(text, index):
+    """True when the character at index is escaped by an odd run of backslashes."""
+    backslashes = 0
+    position = index - 1
+    while position >= 0 and text[position] == "\\":
+        backslashes += 1
+        position -= 1
+    return backslashes % 2 == 1
+
+
+def _inline_link_targets(body):
+    """Return the targets of inline links and images in Markdown text.
+
+    A small scanner rather than a regular expression: link text may nest
+    brackets, and a target may contain balanced parentheses such as
+    `docs/file_(1).md`. Escaped brackets do not start a link. Images are
+    collected like links so that a reference definition used only by an
+    image is checked exactly like one used by a link.
+    """
+    targets = []
+    search_from = 0
+    while True:
+        bracket = body.find("](", search_from)
+        if bracket == -1:
+            return targets
+        search_from = bracket + 2
+        if _preceded_by_escape(body, bracket):
+            continue
+        # Find the '[' that opens this link, balancing nested brackets.
+        depth = 0
+        opening = None
+        position = bracket - 1
+        while position >= 0:
+            char = body[position]
+            if char == "]" and not _preceded_by_escape(body, position):
+                depth += 1
+            elif char == "[" and not _preceded_by_escape(body, position):
+                if depth == 0:
+                    opening = position
+                    break
+                depth -= 1
+            position -= 1
+        if opening is None or _preceded_by_escape(body, opening):
+            continue
+        index = bracket + 2
+        while index < len(body) and body[index] in " \t\n":
+            index += 1
+        if index < len(body) and body[index] == "<":
+            closing = body.find(">", index)
+            if closing == -1:
+                continue
+            targets.append(body[index + 1 : closing])
+            search_from = closing + 1
+            continue
+        start = index
+        depth = 1
+        while index < len(body):
+            char = body[index]
+            if char == "\\":
+                index += 2
+                continue
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            elif char in " \t\n" and depth == 1:
+                break
+            index += 1
+        targets.append(body[start:index])
+        search_from = index + 1
+
+
 def extract_link_targets(text):
     """Return the link targets in a Markdown document.
 
-    Both inline links and reference-style link definitions are collected.
-    Fenced code blocks are excluded.
+    Inline links and images, reference-style link definitions, and HTML
+    links and images are collected. Fenced and indented code blocks and
+    inline code spans are excluded, as are footnote definitions.
     """
-    body = strip_code_blocks(text)
-    targets = []
-    for match in INLINE_LINK_PATTERN.finditer(body):
-        targets.append(match.group(1))
+    body = strip_inline_code(strip_code_blocks(text))
+    targets = _inline_link_targets(body)
     for match in REFERENCE_LINK_PATTERN.finditer(body):
         targets.append(match.group(1))
+    for match in HTML_LINK_PATTERN.finditer(body):
+        targets.append(match.group(1) if match.group(1) is not None else match.group(2))
     return targets
 
 
@@ -775,16 +1085,26 @@ def split_link_target(target):
     target = target.strip()
     if target.startswith("<") and target.endswith(">"):
         target = target[1:-1].strip()
-    if not target or target.startswith("#"):
-        return "", target[1:] if target.startswith("#") else None, None
+    if not target:
+        return "", None, None
+    if target.startswith("//"):
+        # A protocol-relative URL points at another host, not at this repo.
+        return None, None, None
     if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", target):
         # An absolute URL with a scheme, including mailto:.
         return None, None, None
     path, _, fragment = target.partition("#")
     path, _, query = path.partition("?")
+    # Fragments copied from a rendered page may be percent-encoded; decode
+    # so they compare equal to the slug of the heading they name. A
+    # leading '/' path is left for the caller to reject: GitHub resolves
+    # it against the host root, not against this repository.
+    fragment = urllib.parse.unquote(fragment) if fragment else None
+    if fragment is not None:
+        fragment = unicodedata.normalize("NFC", fragment)
     if not path:
-        return "", fragment or None, query or None
-    return urllib.parse.unquote(path), fragment or None, query or None
+        return "", fragment, query or None
+    return urllib.parse.unquote(path), fragment, query or None
 
 
 def _is_within(root, path):
@@ -848,8 +1168,12 @@ def run_checks(root):
     for name, reason in yaml_rejected:
         rejected[name] = reason
     for path, name in yaml_files:
-        with open(path, encoding="utf-8") as handle:
-            text = handle.read()
+        try:
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+        except (OSError, UnicodeDecodeError) as exc:
+            errors.append(f"{name}: could not be read: {exc}")
+            continue
         data, error = parse_yaml_text(text)
         if error:
             errors.append(f"{name}: {error}")
@@ -880,12 +1204,23 @@ def run_checks(root):
             name for name in os.listdir(template_dir)
             if name.endswith((".yml", ".yaml")) and name != "config.yml"
         )
+        template_form_names = {}
         for filename in form_names:
             name = f".github/ISSUE_TEMPLATE/{filename}"
             if name not in parsed:
                 errors.append(f"{name}: could not be parsed, so it was not validated")
                 continue
             validated_forms.add(name)
+            form_name = parsed[name].get("name") if isinstance(parsed[name], dict) else None
+            if isinstance(form_name, str) and form_name.strip():
+                key = form_name.strip()
+                if key in template_form_names:
+                    errors.append(
+                        f"{name}: form name '{key}' is also used by "
+                        f"{template_form_names[key]}; form names must be unique"
+                    )
+                else:
+                    template_form_names[key] = name
             if name not in FORM_FILES:
                 warnings.append(
                     f"{name}: is not listed in FORM_FILES in scripts/validate_docs.py, "
@@ -970,8 +1305,10 @@ def run_checks(root):
     used_labels = set()
     for name in FORM_FILES:
         data = parsed.get(name)
-        if isinstance(data, dict) and isinstance(data.get("labels"), list):
-            used_labels.update(label for label in data["labels"] if isinstance(label, str))
+        if isinstance(data, dict):
+            normalized = normalize_labels(data.get("labels"))
+            if normalized is not None:
+                used_labels.update(label for label in normalized if isinstance(label, str))
     for label in sorted(EXPECTED_LABELS - used_labels):
         warnings.append(
             f"label '{label}' is declared for the organization forms but no form applies it"
@@ -982,8 +1319,12 @@ def run_checks(root):
     linked = set()
     heading_cache = {}
     for name, path in markdown_files.items():
-        with open(path, encoding="utf-8") as handle:
-            text = handle.read()
+        try:
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+        except (OSError, UnicodeDecodeError) as exc:
+            errors.append(f"{name}: could not be read: {exc}")
+            continue
         for raw_target in extract_link_targets(text):
             relative, anchor, _query = split_link_target(raw_target)
             if relative is None:
@@ -1015,7 +1356,11 @@ def run_checks(root):
                     )
                 else:
                     if target not in heading_cache:
-                        heading_cache[target] = headings(markdown_files[target])
+                        try:
+                            heading_cache[target] = headings(markdown_files[target])
+                        except (OSError, UnicodeDecodeError) as exc:
+                            errors.append(f"{target}: could not be read: {exc}")
+                            heading_cache[target] = set()
                     if anchor not in heading_cache[target]:
                         errors.append(
                             f"{name}: link '{raw_target}' points to an anchor "
@@ -1034,7 +1379,18 @@ def run_checks(root):
 
 
 def main():
-    root = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else ROOT)
+    args = sys.argv[1:]
+    usage = "usage: python scripts/validate_docs.py [repository_root]"
+    if args in (["-h"], ["--help"]):
+        print(usage)
+        return 0
+    if len(args) > 1 or (args and args[0].startswith("-")):
+        sys.stderr.write(f"{usage}\n")
+        return 2
+    root = os.path.abspath(args[0] if args else ROOT)
+    if not os.path.isdir(root):
+        sys.stderr.write(f"error: repository root is not a directory: {root}\n")
+        return 2
     errors, warnings = run_checks(root)
     print(f"validate_docs: {root}")
     for message in warnings:
@@ -1048,12 +1404,30 @@ def main():
     return 0
 
 
-# The default repository's schemas, for direct use by the test suite. They are
-# loaded after every function is defined, because the containment helpers
-# they rely on are declared further down the module.
-ISSUE_FORM_SCHEMA = load_schema(ROOT, "schemas/github-issue-forms.json")
-VULNERABILITY_FORM_SCHEMA = load_schema(ROOT, "schemas/github-vulnerability-report-form.json")
-ISSUE_CONFIG_SCHEMA = load_schema(ROOT, "schemas/github-issue-config.json")
+# The default repository's schemas, for direct use by the test suite. They
+# are loaded lazily (PEP 562): importing this module must not fail just
+# because the checkout the script lives in has no vendored schemas yet --
+# run_checks() loads the schemas of the repository actually being validated.
+_LAZY_SCHEMA_FILES = {
+    "ISSUE_FORM_SCHEMA": "schemas/github-issue-forms.json",
+    "VULNERABILITY_FORM_SCHEMA": "schemas/github-vulnerability-report-form.json",
+    "ISSUE_CONFIG_SCHEMA": "schemas/github-issue-config.json",
+}
+
+
+def _lazy_schema(name):
+    """Return (and cache) one of this repository's vendored schemas by name."""
+    if name in globals():
+        return globals()[name]
+    schema = load_schema(ROOT, _LAZY_SCHEMA_FILES[name])
+    globals()[name] = schema
+    return schema
+
+
+def __getattr__(name):
+    if name in _LAZY_SCHEMA_FILES:
+        return _lazy_schema(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 if __name__ == "__main__":

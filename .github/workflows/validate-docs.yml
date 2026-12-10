@@ -61,13 +61,30 @@ jobs:
         # a finding never puts a credential into the log.
         run: gitleaks detect --source . --no-git --redact --no-banner --verbose
 
+      # Kept in sync with reusable-gitleaks.yml: if the pull request head
+      # commits are not in this checkout (for example a fork PR in a private
+      # repository), fetch refs/pull/<N>/head before scanning the range, and
+      # fail loudly when the range is still unavailable.
       - name: Scan the commits of a pull request
         if: github.event_name == 'pull_request'
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          if ! git cat-file -e "${PR_HEAD}^{commit}" 2>/dev/null; then
+            if [ -n "${PR_NUMBER}" ] && [ -n "${GITHUB_TOKEN}" ]; then
+              GIT_TERMINAL_PROMPT=0 git -c credential.helper='' \
+                -c credential.helper='!f() { printf "username=x-access-token\npassword=%s\n" "${GITHUB_TOKEN}"; }; f' \
+                fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
+            fi
+          fi
+          if ! git cat-file -e "${PR_BASE}^{commit}" 2>/dev/null || ! git cat-file -e "${PR_HEAD}^{commit}" 2>/dev/null; then
+            echo "::error::Pull request commit range ${PR_BASE}..${PR_HEAD} is not available in git history."
+            exit 1
+          fi
           gitleaks git --redact --no-banner --log-opts "${PR_BASE}..${PR_HEAD}" --verbose
 
       - name: Scan the commits of a push
@@ -102,6 +119,7 @@ jobs:
       - name: Check YAML syntax and style
         run: yamllint --strict --config-file .yamllint.yml .
 
+      # Duplicated in reusable-actionlint.yml; keep the pin and checksum in sync.
       - name: Lint GitHub Actions workflows (actionlint, pinned)
         shell: bash
         run: |

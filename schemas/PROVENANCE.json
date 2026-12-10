@@ -14,7 +14,7 @@
       "upstream_url": "https://www.schemastore.org/github-issue-forms.json",
       "upstream_repository_path": "src/schemas/json/github-issue-forms.json",
       "upstream_sha256": "c2722dbf00334ce4fdeffa960b8c9047caf4f1cbb8f3809663f4d604b1d3ae76",
-      "vendored_sha256": "e2e2114c10a5d34010b6a858ebe45251c72a84bb37d162824b50918783ae9c5d",
+      "vendored_sha256": "cf4cd88a2e7d156c6b4fb700b94b67b1c0afbf0e51d0094e5e833d81876f77c9",
       "upstream_license": "Apache-2.0",
       "patched": true,
       "derived": false,
@@ -33,7 +33,7 @@
     "github-vulnerability-report-form.json": {
       "derived_from": "github-issue-forms.json",
       "upstream_url": "https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository",
-      "vendored_sha256": "305f0be26a91ea5a4aca3d4fac17bb4717eb36ef836c664601f47e03346b6c89",
+      "vendored_sha256": "a52080f711c219510292fb55641fe021d912060884d04050843732e1b088e5b7",
       "upstream_license": "Apache-2.0",
       "license_note": "Derived in this repository from github-issue-forms.json. The restriction to the element types and top-level keys documented by GitHub is NaaB Tech's own work. This is not a schema published by GitHub.",
       "patched": false,

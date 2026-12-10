@@ -48,6 +48,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.ORG_LABELS_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          # The token this workflow can use is scoped to this organization;
+          # refuse any other owner here, before the script is invoked (the
+          # script enforces the same rule itself).
+          target_owner=$(printf '%s' "${TARGET_REPO%%/*}" | tr '[:upper:]' '[:lower:]')
+          if [ "${target_owner}" != "naabtech" ]; then
+            echo "::error::Refusing to sync labels outside the NaaBTech organization: ${TARGET_REPO}"
+            exit 1
+          fi
           args=(--repo "${TARGET_REPO}")
           if [ "${DRY_RUN}" = "true" ]; then
             args+=(--dry-run)

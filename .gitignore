@@ -9,6 +9,10 @@ node_modules/
 .ruff_cache/
 .pytest_cache/
 
+# Local Python environments created to run the validation tooling.
+.venv/
+venv/
+
 # Working files of scripts/update_schemas.py.
 # schemas/.naabtech-backups/ holds the per-transaction recovery copies. A backup
 # that could not be restored is deliberately left there: it is the only
@@ -17,8 +21,9 @@ schemas/.naabtech-backups/
 schemas/.naabtech-update.lock
 schemas/.staging-*/
 
-# Environment files and local credentials. The committed .env holds safe
-# defaults and the committed .env.example is a template; everything else
+# Environment files and local credentials. In consuming repositories a
+# committed .env may hold shared safe defaults and .env.example is the
+# template for it; neither file exists in this repository. Everything below
 # carries local values and is never committed.
 .env.local
 .env.local.php

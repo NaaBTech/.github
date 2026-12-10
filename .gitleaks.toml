@@ -8,6 +8,10 @@ description = "The known false positives of this repository."
 paths = [
   # The git directory holds the objects of the repository, not content.
   '''(^|/)\.git(/|$)''',
+  # Installed Node dependencies and local Python environments are third-party
+  # tooling, not repository content.
+  '''(^|/)node_modules(/|$)''',
+  '''(^|/)\.?venv(/|$)''',
   # The local override files hold values by design and are never
   # committed, so they are not part of what is scanned.
   '''(^|/)\.env(\.[^/]*)?\.local$''',

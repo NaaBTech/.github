@@ -117,7 +117,7 @@ Common types:
 | `chore` | Maintenance that does not touch source or tests |
 | `revert` | Reverts an earlier commit |
 
-Write the summary in the imperative mood and keep it concise (under 60 to 72 characters) so that GitHub pull request titles created from single commits are not truncated in the interface. Explain the reasoning in the body when it is not obvious from the diff:
+Write the summary in the imperative mood and keep it concise (under 72 characters) so that GitHub pull request titles created from single commits are not truncated in the interface. Explain the reasoning in the body when it is not obvious from the diff:
 
 ```text
 fix(auth): reject tokens issued before the signing key rotation
@@ -141,6 +141,7 @@ issued-at claim against the current key generation.
 ## Code Quality
 
 - **Match the surrounding code.** Follow the conventions of the repository, including naming, file structure, and formatting. Run the project's formatter and linter before submitting.
+- **Run the hooks.** Where a repository configures `pre-commit` hooks (`pre-commit install`), run them on each commit. Remember that local hooks are usually a subset of CI — workflows often run additional checks such as secret scanning, full test suites, or workflow linting — so green hooks alone do not prove a change is ready to merge.
 - **Keep changes reviewable.** Avoid unrelated reformatting, reordering, or dependency upgrades in a feature pull request. Separate them.
 - **Remove dead code.** Do not leave commented-out blocks or unused variables behind.
 - **Handle errors explicitly.** Do not silently swallow exceptions, and do not log secrets or personal data.

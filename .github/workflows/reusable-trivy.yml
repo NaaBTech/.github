@@ -9,9 +9,16 @@ on:
         default: 'fs'
         required: false
       scan-ref:
-        description: Target path or image reference to scan
+        description: Target path to scan for fs/repo scans (image scans use image-ref)
         type: string
         default: '.'
+        required: false
+      image-ref:
+        description: >-
+          Container image reference to scan when scan-type is 'image'. Falls back
+          to scan-ref for callers that used the shared input before it existed.
+        type: string
+        default: ''
         required: false
       severity:
         description: Severities to report
@@ -38,11 +45,35 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Run Trivy vulnerability scanner
+      - name: Run Trivy filesystem or repository scan
+        if: inputs.scan-type != 'image'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
           scan-type: ${{ inputs.scan-type }}
           scan-ref: ${{ inputs.scan-ref }}
+          format: 'table'
+          severity: ${{ inputs.severity }}
+          exit-code: ${{ inputs.exit-code }}
+
+      # An image scan whose reference was never set would otherwise ask
+      # Trivy to scan the image '.' and fail with an opaque error.
+      - name: Validate the image reference
+        if: inputs.scan-type == 'image'
+        env:
+          IMAGE_REF: ${{ inputs.image-ref || inputs.scan-ref }}
+        run: |
+          set -euo pipefail
+          if [ -z "${IMAGE_REF}" ] || [ "${IMAGE_REF}" = "." ]; then
+            echo "::error::scan-type is 'image' but no image reference was given. Pass the image-ref input (for example image-ref: 'my-image:latest')."
+            exit 1
+          fi
+
+      - name: Run Trivy container image scan
+        if: inputs.scan-type == 'image'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          scan-type: 'image'
+          image-ref: ${{ inputs.image-ref || inputs.scan-ref }}
           format: 'table'
           severity: ${{ inputs.severity }}
           exit-code: ${{ inputs.exit-code }}

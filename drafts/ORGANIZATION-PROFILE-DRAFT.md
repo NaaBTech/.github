@@ -27,4 +27,4 @@ Our public repositories reflect our engineering standards, continuous integratio
 - The brand name, the tagline, and the three areas of activity.
 - Every contact channel, and the links to the contribution guidelines, the code of conduct, and the security policy.
 - The visibility of any repository. No confidential detail about a product is described.
-- The published profile. This document is a proposal; changing the profile is the owners' decision.
+- The published profile itself. The profile was changed only as described above, when the proposal was approved and adopted; this record does not change it further.

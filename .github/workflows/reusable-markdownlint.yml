@@ -42,9 +42,25 @@ jobs:
           LINT_GLOB: ${{ inputs.glob }}
         run: |
           set -euo pipefail
-          args=(--yes markdownlint-cli@0.50.1)
+          # Prefer the caller's own locked install when one is present:
+          # 'npm ci' reproduces the exact tree in package-lock.json, while
+          # a bare 'npx --yes markdownlint-cli@<version>' resolves every
+          # transitive dependency fresh at run time. The pinned npx form
+          # remains as the fallback for repositories without Node tooling.
+          if [ -x "node_modules/.bin/markdownlint" ] || [ -x "node_modules/.bin/markdownlint.cmd" ]; then
+            tool=(--no-install markdownlint)
+          else
+            tool=(--yes markdownlint-cli@0.50.1)
+          fi
+          args=()
           if [ -f "${LINT_CONFIG}" ]; then
             args+=(--config "${LINT_CONFIG}")
+          elif [ "${LINT_CONFIG}" != '.markdownlint.json' ]; then
+            # The default config path is optional (callers may have none);
+            # an explicitly named config that is missing is a typo to fail
+            # on, not a silent fall-back to default rules.
+            echo "::error::markdownlint configuration not found: ${LINT_CONFIG}"
+            exit 1
           fi
           read -r -a globs <<< "${LINT_GLOB}"
-          npx "${args[@]}" "${globs[@]}"
+          npx "${tool[@]}" "${args[@]}" "${globs[@]}"

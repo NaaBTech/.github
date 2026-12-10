@@ -215,7 +215,7 @@ Copyright 2026 NaaB Tech. Changing this license requires the owners' approval an
 
 ## Security Baseline
 
-The organization defaults are scanned for committed secrets on every pull request, with [gitleaks](https://github.com/gitleaks/gitleaks) pinned to one version and its checksum verified. The configuration is in [`.gitleaks.toml`](.gitleaks.toml), which excludes `.git` metadata and uncommitted local override files (`.env*.local`).
+The organization defaults are scanned for committed secrets on every pull request, with [gitleaks](https://github.com/gitleaks/gitleaks) pinned to one version and its checksum verified. The configuration is in [`.gitleaks.toml`](.gitleaks.toml), which excludes `.git` metadata, `node_modules/`, local Python virtual environments (`.venv/`, `venv/`), and uncommitted local override files (`.env*.local`).
 
 Three documents in [`drafts/`](drafts) record organization-level reviews and proposals. The organization profile proposal has been approved and published to `profile/README.md`; the remaining two do not change the security policy:
 
@@ -235,7 +235,7 @@ Three documents in [`drafts/`](drafts) record organization-level reviews and pro
 - **No unapproved legal commitments.** Safe-harbor provisions, immunity, indemnification, response-time guarantees, and bug bounty terms are business and legal decisions. They require the organization owners' approval and, where appropriate, legal review before they are written into these files.
 - **Repository-specific rules win.** A default must stay general enough to apply across different technologies. Anything that only makes sense for one repository belongs in that repository.
 - **Change discipline.** Changes to these files follow the conventions in [`CONTRIBUTING.md`](CONTRIBUTING.md), including the branch naming and commit message conventions described there.
-- **Validate before merging.** The `Validate documentation` workflow checks secret scanning (`gitleaks`), YAML syntax, GitHub Actions workflows (`actionlint`), spelling, the Python scripts, the GitHub form schemas, required file naming, internal links, Markdown formatting (`markdownlint`), and the layout tree in this file on every pull request. The validation itself reads only files in this repository, so a third-party website outage cannot fail a documentation change. Installing the tooling still needs access to the Python and npm package registries, so a registry outage can prevent the workflow from completing setup. Run the same checks locally:
+- **Validate before merging.** The `Validate documentation` workflow checks secret scanning (`gitleaks`), YAML syntax, GitHub Actions workflows (`actionlint`), spelling, the Python scripts, the GitHub form schemas, required file naming, internal links, Markdown formatting (`markdownlint`), and the layout tree in this file on every pull request. The validation itself reads only files in this repository, so a third-party website outage cannot fail a documentation change. Installing the tooling still needs access to the Python and npm package registries, so a registry outage can prevent the workflow from completing setup. Run the local subset of the same checks (Python 3.13 and Node.js 22 or newer are required; CI additionally runs the pinned `gitleaks` secret scans and `actionlint` — see [`validate-docs.yml`](.github/workflows/validate-docs.yml) — which are not reproduced below):
 
   ```bash
   python -m pip install --requirement requirements-docs.txt
@@ -248,7 +248,7 @@ Three documents in [`drafts/`](drafts) record organization-level reviews and pro
   npx --no-install markdownlint --config .markdownlint.json "**/*.md"
   ```
 
-  The Python dependencies are pinned in `requirements-docs.txt` and the Node dependency tree is pinned in `package-lock.json`, so a local run and the CI run use the same versions.
+  The Python dependencies are pinned in `requirements-docs.txt` and the Node dependency tree is pinned in `package-lock.json`, so a local run and the CI run use the same versions. The [pre-commit](.pre-commit-config.yaml) hooks run a smaller subset of these checks (whitespace, YAML/JSON syntax, spelling, `ruff`, and `yamllint`) on each commit after `pre-commit install`; passing hooks is not a substitute for the full local commands above or for CI.
 
 ---
 

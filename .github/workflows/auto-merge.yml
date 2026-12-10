@@ -1,12 +1,14 @@
 name: Auto-merge Dependabot PRs
 
+# Only 'opened' and 'synchronize' can satisfy the bot-actor gate in the
+# reusable workflow: a maintainer reopening or undrafting a bot PR is not
+# the bot, so those event types would never merge anything. They are
+# omitted rather than listed as triggers that silently do nothing.
 on:
   pull_request_target:
     types:
       - opened
       - synchronize
-      - reopened
-      - ready_for_review
 
 permissions:
   contents: read
@@ -29,5 +31,11 @@ jobs:
       pull-requests: write
       checks: read
     uses: ./.github/workflows/reusable-auto-merge.yml
+    with:
+      # Both checks must be present and successful -- not merely absent or
+      # skipped -- before a Dependabot PR merges in this repository. These
+      # are the check-run names emitted by validate-docs.yml and codeql.yml
+      # (the latter includes the matrix language suffix).
+      required-checks: 'Validate documentation,CodeQL analysis (python)'
     secrets:
       AUTO_MERGE_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN }}

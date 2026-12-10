@@ -6,13 +6,11 @@ categories:
     when:
       labels:
         - 'enhancement'
-        - 'feature'
   - title: '🐛 Bug Fixes'
     semver-increment: patch
     when:
       labels:
         - 'bug'
-        - 'fix'
   - title: '🔒 Security Hardening'
     semver-increment: patch
     when:
@@ -22,7 +20,6 @@ categories:
     when:
       labels:
         - 'documentation'
-        - 'docs'
   - title: '📦 Dependencies & Tooling'
     semver-increment: patch
     when:
@@ -43,7 +40,9 @@ categories:
       label: 'patch'
   - type: 'version-resolver'
     semver-increment: 'patch'
-change-template: '- $CHANGE_TITLE ($CHANGE_REFERENCE) $CHANGE_AUTHORS'
+# v7 template variables are $TITLE/$NUMBER/$AUTHORS; the pre-v7 $CHANGE_*
+# names are not substituted and would render literally in release notes.
+change-template: '- $TITLE (#$NUMBER) $AUTHORS'
 change-title-escapes: '\<*_&'
 template: |
   ## What's Changed

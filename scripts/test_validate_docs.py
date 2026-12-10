@@ -21,6 +21,7 @@ Usage:
 """
 
 import contextlib
+import http.client as _http_client
 import io as _io
 import json
 import os
@@ -637,6 +638,22 @@ def run():
         failures.append(f"workflow with an 'on:' key: the fixture itself did not parse: {error}")
     elif True not in data:
         failures.append("workflow with an 'on:' key: the fixture no longer exercises a boolean key")
+    else:
+        workflow_root = make_temp_repo(
+            files={".github/workflows/workflow.yml": WORKFLOW_WITH_ON_KEY}
+        )
+        try:
+            workflow_errors, _warnings = run_checks(workflow_root)
+        finally:
+            shutil.rmtree(workflow_root, ignore_errors=True)
+        if any(
+            ".github/workflows/workflow.yml" in message and "boolean" in message
+            for message in workflow_errors
+        ):
+            failures.append(
+                "workflow with an 'on:' key: run_checks reported the workflow's 'on:' "
+                f"key as a boolean-key error: {workflow_errors}"
+            )
 
     # ------------------------------------------------------------------
     # Negative cases.
@@ -982,6 +999,310 @@ def run():
             f"markdown links: nested fenced code block leaked links: {nested_targets}"
         )
 
+    # An inline triple-backtick code span on its own line must not open a fence
+    # and swallow links that follow it.
+    behavior += 1
+    inline_fence_targets = extract_link_targets(
+        "```inline```\n\n[after](MISSING.md)\n"
+    )
+    if inline_fence_targets != ["MISSING.md"]:
+        failures.append(
+            "markdown links: inline triple-backtick span swallowed following links: "
+            f"{inline_fence_targets}"
+        )
+
+    # A whitespace-padded short form name must still fail the length rule, and
+    # a checkbox option missing its label must not report a spurious 'none' error.
+    behavior += 1
+    padded_name_data, padded_err = parse_yaml_text(
+        "name: '  a  '\ndescription: Short name.\n"
+        "body:\n  - type: input\n    id: x\n    attributes:\n      label: X\n"
+    )
+    padded_errors = (
+        []
+        if padded_err
+        else validate_form_document("padded.yml", padded_name_data, ISSUE_FORM_SCHEMA)
+    )
+    if padded_err or not any("more than 3 characters" in msg for msg in padded_errors):
+        failures.append(
+            f"form validation: whitespace-padded short name was accepted: {padded_errors}"
+        )
+
+    behavior += 1
+    missing_label_data, missing_label_err = parse_yaml_text(
+        "name: Missing option label\ndescription: Checkbox option has no label.\n"
+        "body:\n  - type: checkboxes\n    id: cb\n    attributes:\n"
+        "      label: Confirm\n      options:\n        - required: true\n"
+    )
+    missing_label_errors = (
+        []
+        if missing_label_err
+        else validate_form_document("missing-label.yml", missing_label_data, ISSUE_FORM_SCHEMA)
+    )
+    if missing_label_err or any("reserved word 'none'" in msg for msg in missing_label_errors):
+        failures.append(
+            "form validation: missing checkbox option label triggered spurious 'none' error: "
+            f"{missing_label_errors}"
+        )
+    if not any("'label' is a required property" in msg for msg in missing_label_errors):
+        failures.append(
+            "form validation: missing checkbox option label was not reported by the schema: "
+            f"{missing_label_errors}"
+        )
+
+    # update_schemas.download must refuse non-HTTPS URLs.
+    behavior += 1
+    try:
+        update_schemas.download("http://example.invalid/schema.json")
+    except update_schemas.UpdateError:
+        pass
+    else:
+        failures.append("schema refresh: non-HTTPS download URL was accepted")
+
+    # A quoted boolean-like option is a legitimate string; an out-of-range
+    # dropdown default is not. A comma-delimited labels string is valid.
+    behavior += 1
+    comma_data, comma_err = parse_yaml_text(
+        "name: Comma labels\ndescription: Uses the comma form.\nlabels: bug, enhancement\n"
+        "body:\n  - type: dropdown\n    id: d\n    attributes:\n      label: D\n"
+        "      default: 5\n      options: [\"yes\", \"on\"]\n"
+    )
+    comma_errors = (
+        []
+        if comma_err
+        else validate_form_document("comma.yml", comma_data, ISSUE_FORM_SCHEMA, EXPECTED_LABELS)
+    )
+    if comma_err or any("must be a list" in msg for msg in comma_errors):
+        failures.append(f"form validation: comma-delimited labels were rejected: {comma_errors}")
+    if comma_err or not any("out of range" in msg for msg in comma_errors):
+        failures.append(
+            f"form validation: out-of-range dropdown default was accepted: {comma_errors}"
+        )
+    if comma_err or any("boolean" in msg for msg in comma_errors):
+        failures.append(
+            f"form validation: quoted boolean-like options were rejected: {comma_errors}"
+        )
+
+    # Markdown link extraction must follow the rendered document: footnotes
+    # and code are not links, balanced parentheses and nested brackets are.
+    behavior += 1
+    link_cases = (
+        ("Text[^1]\n\n[^1]: Note text\n\n[real](REAL.md)\n", ["REAL.md"]),
+        ("`[x](MISSING.md)` and [y](OK.md)\n", ["OK.md"]),
+        ("# Title\n\n    [x](CODE.md)\n\n[y](OK.md)\n", ["OK.md"]),
+        ("[x](docs/file_(1).md)\n", ["docs/file_(1).md"]),
+        ("[a [b] c](MISSING.md)\n", ["MISSING.md"]),
+        ("\\[not](missing.md) [yes](OK.md)\n", ["OK.md"]),
+        ('<a href="page.md">x</a> <img src="img.png">\n', ["page.md", "img.png"]),
+        ('<a data-href="no.md" href="page.md">x</a> <img data-src="no.png">\n', ["page.md"]),
+        ("`foo ``` bar` and [y](OK.md) and `other`\n", ["OK.md"]),
+        ("\\` and [y](OK.md) and `other`\n", ["OK.md"]),
+        ("`unclosed\n\n[y](OK.md) and `other`\n", ["OK.md"]),
+        ("![alt](missing.png)\n", ["missing.png"]),
+    )
+    for markdown_text, expected_targets in link_cases:
+        actual_targets = extract_link_targets(markdown_text)
+        if actual_targets != expected_targets:
+            failures.append(
+                "markdown links: "
+                f"{markdown_text!r} produced {actual_targets}, expected {expected_targets}"
+            )
+    if split_link_target("//example.com/page.md") != (None, None, None):
+        failures.append("markdown links: a protocol-relative URL was treated as a repository file")
+
+    # Heading anchors must match GitHub for Setext, indented and closed ATX
+    # headings, rendered link text, and percent-encoded fragments.
+    behavior += 1
+    anchors_root = make_temp_repo()
+    try:
+        doc_path = os.path.join(anchors_root, "doc.md")
+        with open(doc_path, "w", encoding="utf-8") as handle:
+            handle.write(
+                "Setext Title\n============\n\n  ## Indented ATX\n\n"
+                "## Closed ##\n\n## [Link](x) Heading\n\n> ## Quoted Heading\n\n"
+                "## Using &lt;T&gt;\n\n"
+                "Not a heading\n```bash\necho hi\n```\n---\n"
+            )
+        anchors = headings(doc_path)
+        for expected_anchor in (
+            "setext-title",
+            "indented-atx",
+            "closed",
+            "link-heading",
+            "quoted-heading",
+            "using-t",
+        ):
+            if expected_anchor not in anchors:
+                failures.append(
+                    f"heading anchors: '{expected_anchor}' missing from {sorted(anchors)}"
+                )
+        if "not-a-heading" in anchors:
+            failures.append(
+                "heading anchors: paragraph before code block and '---' became a Setext heading"
+            )
+    finally:
+        shutil.rmtree(anchors_root, ignore_errors=True)
+    for encoded_target in ("doc.md#%C3%BCber", "#%C3%BCber"):
+        _path, fragment, _query = split_link_target(encoded_target)
+        if fragment != "\u00fcber":
+            failures.append(
+                f"heading anchors: {encoded_target!r} decoded fragment to {fragment!r}"
+            )
+
+    # Malformed content must be reported, never crash the run: deeply nested
+    # YAML and invalid UTF-8 files.
+    behavior += 1
+    _data, deep_err = parse_yaml_text("[" * 2000 + "]" * 2000)
+    if _data is not None or not deep_err or "too deeply" not in deep_err:
+        failures.append(f"yaml parsing: deep nesting was not reported cleanly: {deep_err!r}")
+    utf8_root = make_temp_repo(files={"README.md": "# Root\n", "bad.md": "# Placeholder\n"})
+    try:
+        with open(os.path.join(utf8_root, "bad.md"), "wb") as handle:
+            handle.write(b"# Title \xff\xfe\n")
+        utf8_errors, _warnings = run_checks(utf8_root)
+        utf8_reported = any(
+            "bad.md" in message and "could not be read" in message for message in utf8_errors
+        )
+        if not utf8_reported:
+            failures.append(
+                f"file reading: invalid UTF-8 was not reported per-file: {utf8_errors}"
+            )
+    finally:
+        shutil.rmtree(utf8_root, ignore_errors=True)
+
+    # Schema derivation must refuse a weakened shape instead of KeyError or
+    # a silently duplicated branch.
+    behavior += 1
+    weakened = {
+        "definitions": {
+            "type": {"enum": ["checkboxes", "dropdown", "input", "markdown", "textarea"]},
+            "form_item": {
+                "allOf": [
+                    {"if": {"properties": {"type": {"const": kind}}}}
+                    for kind in ("input", "textarea", "input", "dropdown", "checkboxes")
+                ]
+            },
+        },
+        "properties": {"name": {}, "description": {}, "body": {}},
+    }
+    try:
+        update_schemas.derive_vulnerability_schema(weakened)
+    except update_schemas.UpdateError:
+        pass
+    else:
+        failures.append("schema refresh: a duplicated element branch was accepted")
+    try:
+        update_schemas.apply_min_length_patch(
+            {
+                "definitions": {
+                    "validations": {"properties": {}},
+                    "form_item": {
+                        "allOf": [
+                            {"if": {"properties": {"type": {"const": "input"}}}},
+                            {"if": {"properties": {"type": {"const": "textarea"}}}},
+                        ]
+                    },
+                }
+            }
+        )
+    except update_schemas.UpdateError:
+        pass
+    else:
+        failures.append("schema refresh: a branch without a validations block was accepted")
+
+    # Downloads follow redirects only inside the confined HTTPS hosts.
+    behavior += 1
+    handler = update_schemas._ConfinedRedirectHandler()
+    for target, allowed in (
+        ("http://www.schemastore.org/x.json", False),
+        ("https://example.invalid/x.json", False),
+        ("https://www.schemastore.org/x.json", True),
+    ):
+        probe_request = _urllib_request.Request("https://www.schemastore.org/start.json")
+        try:
+            redirected = handler.redirect_request(
+                probe_request, None, 302, "Found", {}, target
+            )
+        except update_schemas.UpdateError:
+            redirected = None
+            accepted = False
+        else:
+            accepted = redirected is not None
+        if accepted != allowed:
+            failures.append(
+                f"schema refresh: redirect to {target} accepted={accepted}, want {allowed}"
+            )
+
+    # An oversized download is refused instead of being read into memory
+    # without bound.
+    behavior += 1
+
+    class _OversizeResponse:
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def geturl(self):
+            return "https://www.schemastore.org/big.json"
+
+        def read(self, _size=-1):
+            return b"x" * 100
+
+    class _FakeOpener:
+        def open(self, _request, timeout=60):
+            return _OversizeResponse()
+
+    original_build_opener = update_schemas.urllib.request.build_opener
+    original_max = update_schemas.MAX_DOWNLOAD_BYTES
+    update_schemas.urllib.request.build_opener = lambda _handler: _FakeOpener()
+    update_schemas.MAX_DOWNLOAD_BYTES = 8
+    try:
+        update_schemas.download("https://www.schemastore.org/big.json")
+    except update_schemas.UpdateError:
+        pass
+    else:
+        failures.append("schema refresh: an oversized download was accepted")
+    finally:
+        update_schemas.urllib.request.build_opener = original_build_opener
+        update_schemas.MAX_DOWNLOAD_BYTES = original_max
+
+    # Truncated HTTP reads must turn into UpdateError instead of escaping as
+    # an unhandled HTTPException.
+    behavior += 1
+
+    class _TruncatedResponse:
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def geturl(self):
+            return "https://www.schemastore.org/truncated.json"
+
+        def read(self, _size=-1):
+            raise _http_client.IncompleteRead(b"partial")
+
+    class _TruncatedOpener:
+        def open(self, _request, timeout=60):
+            return _TruncatedResponse()
+
+    update_schemas.urllib.request.build_opener = lambda _handler: _TruncatedOpener()
+    try:
+        update_schemas.download("https://www.schemastore.org/truncated.json")
+    except update_schemas.UpdateError:
+        pass
+    else:
+        failures.append("schema refresh: IncompleteRead was not converted to UpdateError")
+    finally:
+        update_schemas.urllib.request.build_opener = original_build_opener
+
     # ------------------------------------------------------------------
     # Behavior cases: file discovery rejects links that leave the repository.
     # ------------------------------------------------------------------
@@ -1020,6 +1341,26 @@ def run():
         skipped += 6
         print(f"  skipped 6 discovery symlink case(s): symbolic links are not available here "
               f"({type(exc).__name__}: {exc})")
+
+    behavior += 1
+    venv_root = make_temp_repo(
+        files={
+            "README.md": "# Root\n",
+            ".venv/lib/site.md": "# Virtualenv\n",
+            "venv/lib/site.yml": "key: value\n",
+        }
+    )
+    try:
+        md_found, _ = repo_files(venv_root, (".md",))
+        yml_found, _ = repo_files(venv_root, (".yml",))
+        if any(".venv" in name for _p, name in md_found) or any(
+            "venv" in name for _p, name in yml_found
+        ):
+            failures.append(
+                f"file discovery: virtualenv directories were not excluded: {md_found}, {yml_found}"
+            )
+    finally:
+        shutil.rmtree(venv_root, ignore_errors=True)
 
     behavior += 1
     files, rejected = repo_files(discovery_root, (".md",))
@@ -2227,6 +2568,18 @@ def run():
         # The lock can be taken again once it has been released.
         again = update_schemas.acquire_update_lock(temp_root, temp_root)
         update_schemas.release_update_lock(again)
+        # Releasing a lock whose file now belongs to another refresh (the
+        # stale-lock remedy, taken by a second refresh) must not delete it.
+        owned = update_schemas.acquire_update_lock(temp_root, temp_root)
+        with open(owned, "w", encoding="utf-8") as handle:
+            handle.write("pid=999999\ntoken=someone-else\n")
+        update_schemas.release_update_lock(owned)
+        if not os.path.exists(owned):
+            failures.append(
+                "schema refresh: releasing a replaced lock deleted another refresh's lock"
+            )
+        else:
+            os.remove(owned)
     finally:
         shutil.rmtree(temp_root, ignore_errors=True)
 
@@ -2711,18 +3064,18 @@ def run():
         failures.append("sync_labels: sync_api without token did not exit with 1")
 
     behavior += 1
-    orig_urlopen = _urllib_request.urlopen
+    orig_open = sync_labels._open
 
-    def failing_urlopen(*_args, **_kwargs):
+    def failing_open(*_args, **_kwargs):
         raise _urllib_error.URLError("simulated network timeout")
 
-    _urllib_request.urlopen = failing_urlopen
+    sync_labels._open = failing_open
     net_err_buf = _io.StringIO()
     try:
         with contextlib.redirect_stderr(net_err_buf), contextlib.redirect_stdout(_io.StringIO()):
             net_exit = sync_labels.sync_api("NaaBTech/test-repo", token="dummy", dry_run=False)
     finally:
-        _urllib_request.urlopen = orig_urlopen
+        sync_labels._open = orig_open
     if net_exit != 1 or "simulated network timeout" not in net_err_buf.getvalue():
         failures.append(
             f"sync_labels: network error was not handled cleanly: {net_err_buf.getvalue()!r}"
@@ -2734,13 +3087,13 @@ def run():
     orig_gh_cli_token = os.environ.get("GH_TOKEN")
     os.environ["GITHUB_TOKEN"] = "env-dummy-token"
     sys.argv = ["sync_labels.py", "--repo", "NaaBTech/test-repo"]
-    _urllib_request.urlopen = failing_urlopen
+    sync_labels._open = failing_open
     env_err_buf = _io.StringIO()
     try:
         with contextlib.redirect_stderr(env_err_buf), contextlib.redirect_stdout(_io.StringIO()):
             env_exit = sync_labels.main()
     finally:
-        _urllib_request.urlopen = orig_urlopen
+        sync_labels._open = orig_open
         sys.argv = orig_argv
         if orig_gh_token is None:
             os.environ.pop("GITHUB_TOKEN", None)
@@ -2797,25 +3150,98 @@ def run():
         def __exit__(self, *_args):
             return False
 
-    def patch_fallback_urlopen(request, **_kwargs):
+    captured_requests = []
+
+    def patch_fallback_open(request, **_kwargs):
+        captured_requests.append(request)
         if request.get_method() == "POST":
+            body = json.dumps(
+                {
+                    "message": "Validation Failed",
+                    "errors": [{"field": "name", "code": "already_exists"}],
+                }
+            ).encode("utf-8")
             raise _urllib_error.HTTPError(
-                request.full_url, 422, "Unprocessable Entity", {}, None
+                request.full_url, 422, "Unprocessable Entity", {}, _io.BytesIO(body)
             )
         return _FakeResponse(200)
 
-    _urllib_request.urlopen = patch_fallback_urlopen
+    sync_labels._open = patch_fallback_open
     patch_out = _io.StringIO()
     try:
         with contextlib.redirect_stdout(patch_out):
             patch_exit = sync_labels.sync_api("NaaBTech/test-repo", token="dummy", dry_run=False)
     finally:
-        _urllib_request.urlopen = orig_urlopen
+        sync_labels._open = orig_open
     if patch_exit != 0 or "updated: bug" not in patch_out.getvalue():
         failures.append(
             "sync_labels: 422 PATCH fallback failed: "
             f"exit={patch_exit} out={patch_out.getvalue()!r}"
         )
+    patch_requests = [req for req in captured_requests if req.get_method() == "PATCH"]
+    if len(patch_requests) != len(sync_labels.STANDARD_LABELS):
+        failures.append(
+            "sync_labels: expected one PATCH per existing label, got "
+            f"{len(patch_requests)} request(s)"
+        )
+    elif patch_requests:
+        first_patch = patch_requests[0]
+        patch_body = json.loads(first_patch.data.decode("utf-8"))
+        if not first_patch.full_url.endswith("/repos/NaaBTech/test-repo/labels/bug"):
+            failures.append(f"sync_labels: PATCH targeted the wrong URL: {first_patch.full_url}")
+        if patch_body.get("new_name") != "bug" or "name" in patch_body:
+            failures.append(f"sync_labels: PATCH payload does not use new_name: {patch_body}")
+        if first_patch.get_header("Authorization") != "Bearer dummy":
+            failures.append("sync_labels: PATCH did not carry the Authorization header")
+
+    # A fatal API error (for example 403) must stop the loop at once instead
+    # of issuing one doomed request per label, and the repository must be
+    # confined to this organization.
+    behavior += 1
+    forbidden_calls = []
+
+    def forbidden_open(request, **_kwargs):
+        forbidden_calls.append(request)
+        body = b'{"message": "Forbidden"}'
+        raise _urllib_error.HTTPError(
+            request.full_url, 403, "Forbidden", {}, _io.BytesIO(body)
+        )
+
+    sync_labels._open = forbidden_open
+    forbidden_err = _io.StringIO()
+    try:
+        with contextlib.redirect_stderr(forbidden_err), contextlib.redirect_stdout(_io.StringIO()):
+            forbidden_exit = sync_labels.sync_api("NaaBTech/test-repo", token="dummy")
+    finally:
+        sync_labels._open = orig_open
+    forbidden_text = forbidden_err.getvalue()
+    if forbidden_exit != 1 or len(forbidden_calls) != 1 or "HTTP 403" not in forbidden_text:
+        failures.append(
+            "sync_labels: a 403 did not abort after one request: "
+            f"exit={forbidden_exit} calls={len(forbidden_calls)} err={forbidden_err.getvalue()!r}"
+        )
+
+    behavior += 1
+    for repo, expected in (
+        ("NaaBTech/test-repo", True),
+        ("naabtech/test-repo", True),
+        ("OtherOrg/test-repo", False),
+        ("NaaBTech/..", False),
+        ("NaaBTech/.", False),
+        ("NaaBTech/test-repo\n", False),
+        ("NaaBTech/test-repo.git", False),
+    ):
+        if sync_labels.is_valid_repo(repo) != expected:
+            failures.append(f"sync_labels: is_valid_repo({repo!r}) should be {expected}")
+    multiline_err = _urllib_error.HTTPError(
+        "https://api.github.com/repos/NaaBTech/test-repo/labels",
+        422,
+        "Unprocessable Entity",
+        {},
+        _io.BytesIO(b"line one\nline two\r\n"),
+    )
+    if "\n" in sync_labels._error_detail(multiline_err):
+        failures.append("sync_labels: _error_detail did not collapse newlines to one line")
 
     checked = negative + positive + behavior
     applicable = checked + skipped
@@ -2831,6 +3257,11 @@ def run():
         return 1
     print("  all cases behaved as expected")
     return 0
+
+
+def test_validate_docs_suite():
+    """pytest entry point: the suite is one aggregate run() by design."""
+    assert run() == 0
 
 
 if __name__ == "__main__":

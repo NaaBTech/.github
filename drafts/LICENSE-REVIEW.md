@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | The organization defaults, the documentation and the workflows | written for NaaB Tech | the repository license |
 | The two vendored JSON Schemas | taken from SchemaStore | Apache-2.0, with the upstream notice |
+| The derived vulnerability-report schema | derived in this repository from the vendored issue-forms schema | the repository license |
 | The Apache-2.0 license text and the notice | taken from SchemaStore | Apache-2.0 |
 | The validation and refresh scripts | written for NaaB Tech | the repository license |
 

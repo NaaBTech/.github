@@ -1,9 +1,12 @@
 extends: default
 
 # Paths that are never linted. node_modules is installed by npm and is not
-# part of the repository; the .git directory holds git's own metadata.
+# part of the repository; .venv/ and venv/ are local Python environments; the
+# .git directory holds git's own metadata.
 ignore: |
   node_modules/
+  .venv/
+  venv/
   .git/
 
 rules:

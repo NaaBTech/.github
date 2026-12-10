@@ -2261,7 +2261,6 @@
     },
     "input_validations": {
       "title": "validation options",
-      "description": "\nmin_length added for input and textarea per GitHub's form schema documentation",
       "type": "object",
       "properties": {
         "required": {
@@ -2275,11 +2274,11 @@
           "minimum": 0
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "min_length added for input and textarea per GitHub's form schema documentation"
     },
     "textarea_validations": {
       "title": "validation options",
-      "description": "\nmin_length added for input and textarea per GitHub's form schema documentation",
       "type": "object",
       "properties": {
         "required": {
@@ -2293,7 +2292,8 @@
           "minimum": 0
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "min_length added for input and textarea per GitHub's form schema documentation"
     }
   },
   "properties": {

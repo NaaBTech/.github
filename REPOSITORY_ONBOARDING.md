@@ -123,16 +123,27 @@ If the same checks are needed in several repositories, the workflow has to be ma
    ```yaml
    jobs:
      validate-docs:
-       uses: example-org/example-repo/.github/workflows/validate-docs.yml@main
+       uses: example-org/example-repo/.github/workflows/validate-docs.yml@<full-commit-sha> # vX.Y.Z
    ```
 
-   A reusable workflow is called from a **job**, not from a step, and the reference is `owner/repository/.github/workflows/file.yml@ref`. Reusable workflows must sit directly in a repository's `.github/workflows/` directory — subdirectories of that directory are not supported.
+   A reusable workflow is called from a **job**, not from a step, and the reference is `owner/repository/.github/workflows/file.yml@ref`. Pin the reference to a **full commit SHA** with a `# vX.Y.Z` comment, never to a moving branch such as `@main`: a caller copied from a branch reference silently picks up unreviewed changes. Reusable workflows must sit directly in a repository's `.github/workflows/` directory — subdirectories of that directory are not supported.
 
 3. **A consuming repository must call the workflow explicitly.** Nothing runs automatically. A repository that does not contain the caller workflow gets no checks.
 
 4. **The documentation validator in this repository is not a reusable workflow.** `validate-docs.yml` does not declare `on: workflow_call`, so it cannot be called from another repository, and it is not offered as a shared workflow.
 
    Making it reusable would take more than adding the trigger. It validates this repository's own files — the vendored schemas, the default forms, and the organization-specific label, naming, and link rules — and it assumes those paths exist. Turning it into a reusable workflow would mean deciding what it should validate in a calling repository, what inputs it accepts, and how it reports results back. That is a deliberate adaptation, not a one-line change, and it has not been done. (The repository does provide [`.github/workflows/reusable-auto-merge.yml`](.github/workflows/reusable-auto-merge.yml) for verified bot auto-merge, [`.github/workflows/reusable-gitleaks.yml`](.github/workflows/reusable-gitleaks.yml) for secret scanning, [`.github/workflows/reusable-trivy.yml`](.github/workflows/reusable-trivy.yml) for vulnerability scanning, [`.github/workflows/reusable-actionlint.yml`](.github/workflows/reusable-actionlint.yml) for workflow linting, [`.github/workflows/reusable-markdownlint.yml`](.github/workflows/reusable-markdownlint.yml) for Markdown linting, and [`.github/workflows/reusable-release-drafter.yml`](.github/workflows/reusable-release-drafter.yml) for draft release notes as reusable workflows that other organization repositories can invoke.)
+
+   A calling job must grant every permission the reusable workflow needs — GitHub never widens a caller's grant, and a workflow called with less than it declares fails with a 403 instead of a clear message. For the reusable workflows in this repository those grants are:
+
+   | Reusable workflow | Caller job permissions | Caller secrets |
+   | --- | --- | --- |
+   | `reusable-auto-merge.yml` | `contents: write`, `pull-requests: write`, `checks: read` | `AUTO_MERGE_TOKEN` (optional; define it in the caller repository, never in this one) |
+   | `reusable-gitleaks.yml` | `contents: read` | none |
+   | `reusable-trivy.yml` | `contents: read` | none (registry credentials, if the caller scans a private image, are the caller's own step) |
+   | `reusable-actionlint.yml` | `contents: read` | none |
+   | `reusable-markdownlint.yml` | `contents: read` | none |
+   | `reusable-release-drafter.yml` | `contents: write`, `pull-requests: read` | none (`GITHUB_TOKEN` is supplied by Actions) |
 
 5. **If the shared workflow lives in a private repository**, grant access to the repositories that will use it: in the private repository, go to **Settings → Actions → General**, and in the **Access** section select **Accessible from repositories in the 'NaaBTech' organization**.
 
@@ -155,7 +166,7 @@ Reference: [Sharing actions and workflows with your organization](https://docs.g
 
 ## The proposals and records in drafts
 
-Three documents in `drafts/` track organization-level decisions, listed in the [repository README](README.md#security-baseline). The organization profile proposal has been approved and published to `profile/README.md`; the license review and the website launch checklist remain waiting for owner action. A responsible-testing and safe-harbor draft is prepared as well and is held with the security review, because a draft that grants no permission has no value in public and could be read as a permission the organization never gave.
+Three documents in `drafts/` track organization-level decisions, listed in the [repository README](README.md#security-baseline). The organization profile proposal has been approved and published to `profile/README.md`; the license review and the website launch checklist remain waiting for owner action. A responsible-testing and safe-harbor draft is prepared as well and is held with the security review, because a draft that grants no permission has no value in public and could be read as a permission the organization never gave. It is deliberately not in `drafts/` or anywhere else in this public repository; ask the owners where it is tracked.
 
 ---
 

@@ -22,11 +22,15 @@ schemas/PROVENANCE.json.
 import contextlib
 import datetime
 import hashlib
+import http.client
 import json
 import os
+import secrets
 import shutil
 import sys
 import tempfile
+import urllib.error
+import urllib.parse
 import urllib.request
 
 try:
@@ -118,6 +122,10 @@ TRANSACTION_PREFIX = "transaction-"
 # with each other's backup or promotion state.
 LOCK_FILE_NAME = ".naabtech-update.lock"
 
+# Ownership tokens of locks acquired by this process, keyed by lock path, so
+# releasing one refresh can never delete another refresh's lock.
+_LOCK_TOKENS = {}
+
 
 # --------------------------------------------------------------------------
 # Path containment
@@ -192,10 +200,45 @@ def canonical_schema_dir(root=None):
         ) from exc
 
 
+# Downloads are confined to the upstream hosts that publish the vendored
+# material, over HTTPS only, and to a size far above any real schema.
+DOWNLOAD_HOSTS = {"www.schemastore.org", "json.schemastore.org", "raw.githubusercontent.com"}
+MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024
+
+
+class _ConfinedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow redirects only to another confined HTTPS download host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parts = urllib.parse.urlsplit(newurl)
+        if parts.scheme != "https" or parts.hostname not in DOWNLOAD_HOSTS:
+            raise UpdateError(f"refusing redirect to an untrusted URL: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def download(url):
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or parts.hostname not in DOWNLOAD_HOSTS:
+        raise UpdateError(f"refusing schema URL outside the confined HTTPS hosts: {url}")
     request = urllib.request.Request(url, headers={"User-Agent": "naabtech-docs-audit"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read()
+    opener = urllib.request.build_opener(_ConfinedRedirectHandler())
+    try:
+        with opener.open(request, timeout=60) as response:
+            final = urllib.parse.urlsplit(response.geturl())
+            if final.scheme != "https" or final.hostname not in DOWNLOAD_HOSTS:
+                raise UpdateError(f"refusing response from an untrusted URL: {response.geturl()}")
+            try:
+                declared_length = int(response.headers.get("Content-Length", ""))
+            except ValueError:
+                declared_length = None
+            if declared_length is not None and declared_length > MAX_DOWNLOAD_BYTES:
+                raise UpdateError(f"download exceeds the size limit: {url}")
+            payload = response.read(MAX_DOWNLOAD_BYTES + 1)
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+        raise UpdateError(f"downloading {url} failed: {exc}") from exc
+    if len(payload) > MAX_DOWNLOAD_BYTES:
+        raise UpdateError(f"download exceeds the size limit: {url}")
+    return payload
 
 
 def sha256_bytes(payload):
@@ -206,17 +249,45 @@ def encode_json(data):
     return (json.dumps(data, indent=2, ensure_ascii=False, sort_keys=False) + "\n").encode("utf-8")
 
 
+def _branch_const(branch):
+    """The element type a form_item branch constrains, or None if unrecognizable."""
+    if not isinstance(branch, dict):
+        return None
+    condition = branch.get("if")
+    if not isinstance(condition, dict):
+        return None
+    properties = condition.get("properties")
+    if not isinstance(properties, dict):
+        return None
+    type_property = properties.get("type")
+    if not isinstance(type_property, dict):
+        return None
+    return type_property.get("const")
+
+
 def apply_min_length_patch(schema):
     """Add `min_length` to the input and textarea validations, and a notice."""
+    if not isinstance(schema, dict):
+        raise UpdateError("the issue forms schema is not a JSON object")
     definitions = schema.setdefault("definitions", {})
+    if not isinstance(definitions, dict):
+        raise UpdateError("the issue forms schema has no usable definitions object")
     base = definitions.get("validations", {})
-    extended = {
-        "title": base.get("title", "validation options"),
-        "description": base.get("description", "") + "\n" + PATCH_NOTE,
-        "type": "object",
-        "properties": dict(base.get("properties", {})),
-        "additionalProperties": False,
-    }
+    if not isinstance(base, dict):
+        raise UpdateError("the issue forms schema has no usable validations definition")
+    base_description = base.get("description", "")
+    if not isinstance(base_description, str):
+        base_description = ""
+    extended = json.loads(json.dumps(base))
+    extended["title"] = base.get("title", "validation options")
+    extended["description"] = (
+        f"{base_description}\n{PATCH_NOTE}" if base_description else PATCH_NOTE
+    )
+    extended["type"] = "object"
+    extended["properties"] = dict(base.get("properties", {})) if isinstance(
+        base.get("properties", {}), dict
+    ) else {}
+    extended["additionalProperties"] = False
     extended["properties"]["min_length"] = {
         "description": (
             "Prevents form submission until the response contains at least "
@@ -228,12 +299,20 @@ def apply_min_length_patch(schema):
     definitions["input_validations"] = extended
     definitions["textarea_validations"] = json.loads(json.dumps(extended))
 
+    form_item = definitions.get("form_item", {})
+    branches = form_item.get("allOf", []) if isinstance(form_item, dict) else []
     patched = 0
-    for branch in definitions.get("form_item", {}).get("allOf", []):
-        const = branch.get("if", {}).get("properties", {}).get("type", {}).get("const")
+    for branch in branches:
+        const = _branch_const(branch)
         if const in ("input", "textarea"):
-            ref = f"#/definitions/{const}_validations"
-            branch["then"]["properties"]["validations"]["$ref"] = ref
+            try:
+                branch["then"]["properties"]["validations"]["$ref"] = (
+                    f"#/definitions/{const}_validations"
+                )
+            except (KeyError, TypeError) as exc:
+                raise UpdateError(
+                    f"the {const} branch has no patchable validations block"
+                ) from exc
             patched += 1
     if patched != 2:
         raise UpdateError(f"expected to patch 2 validations blocks, patched {patched}")
@@ -244,10 +323,13 @@ def apply_min_length_patch(schema):
 
 def derive_vulnerability_schema(issue_forms_schema):
     """Restrict the issue forms schema to the vulnerability reporting form rules."""
+    if not isinstance(issue_forms_schema, dict):
+        raise UpdateError("the issue forms schema is not a JSON object")
     schema = json.loads(json.dumps(issue_forms_schema))
-    # The identifier points at the file in this repository. It is not a URL that
-    # is published anywhere, so it must not look like one.
-    schema["$id"] = "https://github.com/NaaBTech/.github/schemas/github-vulnerability-report-form.json"
+    # The identifier names this file. It is deliberately not an https URL:
+    # nothing is published at such an address, and an identifier that looks
+    # fetchable would invite tools to fetch a 404.
+    schema["$id"] = "urn:naabtech:schemas:github-vulnerability-report-form"
     schema["title"] = (
         "NaaB Tech private vulnerability reporting form schema "
         "(derived, not an official GitHub schema)"
@@ -260,19 +342,39 @@ def derive_vulnerability_schema(issue_forms_schema):
     )
     schema[MODIFICATION_KEY] = DERIVED_MODIFICATION_NOTE
 
-    definitions = schema["definitions"]
-    definitions["type"]["enum"] = [
-        value for value in definitions["type"]["enum"] if value in VULNERABILITY_TYPES
-    ]
+    definitions = schema.get("definitions")
+    if not isinstance(definitions, dict):
+        raise UpdateError("the issue forms schema has no usable definitions object")
+    type_definition = definitions.get("type")
+    if not isinstance(type_definition, dict) or not isinstance(type_definition.get("enum"), list):
+        raise UpdateError("the issue forms schema has no usable element-type enum")
+    kept_types = [value for value in type_definition["enum"] if value in VULNERABILITY_TYPES]
+    if set(kept_types) != set(VULNERABILITY_TYPES) or len(kept_types) != len(
+        VULNERABILITY_TYPES
+    ):
+        raise UpdateError(
+            "the element-type enum does not contain exactly the vulnerability types"
+        )
+    type_definition["enum"] = kept_types
+    form_item = definitions.get("form_item")
+    if not isinstance(form_item, dict) or not isinstance(form_item.get("allOf"), list):
+        raise UpdateError("the issue forms schema has no usable form_item branches")
     kept = []
-    for branch in definitions.get("form_item", {}).get("allOf", []):
-        const = branch.get("if", {}).get("properties", {}).get("type", {}).get("const")
+    kept_consts = []
+    for branch in form_item["allOf"]:
+        const = _branch_const(branch)
         if const in VULNERABILITY_TYPES:
             kept.append(branch)
-    if len(kept) != len(VULNERABILITY_TYPES):
-        raise UpdateError(f"expected {len(VULNERABILITY_TYPES)} element branches, kept {len(kept)}")
-    definitions["form_item"]["allOf"] = kept
+            kept_consts.append(const)
+    if set(kept_consts) != set(VULNERABILITY_TYPES) or len(kept) != len(VULNERABILITY_TYPES):
+        raise UpdateError(
+            f"expected exactly the element branches {sorted(VULNERABILITY_TYPES)}, "
+            f"kept {sorted(kept_consts)}"
+        )
+    form_item["allOf"] = kept
 
+    if not isinstance(schema.get("properties"), dict):
+        raise UpdateError("the issue forms schema has no usable properties object")
     schema["properties"] = {
         key: value
         for key, value in schema["properties"].items()
@@ -483,13 +585,33 @@ def acquire_update_lock(target_dir, trusted_root=None):
             f"another schema refresh appears to be running: {path} exists. "
             "If no refresh is in progress, remove that file and try again."
         ) from exc
+    token = secrets.token_hex(16)
     with os.fdopen(handle, "w") as stream:
-        stream.write(f"pid={os.getpid()}\n")
+        stream.write(f"pid={os.getpid()}\ntoken={token}\n")
+    _LOCK_TOKENS[os.path.normpath(path)] = token
     return path
 
 
 def release_update_lock(path):
-    """Release the update lock. A failure here is reported, not raised."""
+    """Release the update lock. A failure here is reported, not raised.
+
+    Only the lock this process acquired is removed: if the lock file was
+    replaced (for example after a manual stale-lock removal and a second
+    refresh taking its place), the replacement is left alone.
+    """
+    token = _LOCK_TOKENS.pop(os.path.normpath(path), None)
+    if token is not None:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                current = handle.read()
+        except OSError:
+            current = ""
+        if current and f"token={token}" not in current.splitlines():
+            sys.stderr.write(
+                f"update_schemas: the lock {path} now belongs to another refresh; "
+                "leaving it in place\n"
+            )
+            return
     try:
         os.remove(path)
     except OSError as exc:
@@ -630,29 +752,32 @@ def promote(artifacts, staging_dir, target_dir, trusted_root=None):
         succeeded = True
     except Exception as promotion_error:
         for name in reversed(promoted):
-            target = contained_path(
-                target_root, name, f"the target for {name}", allow_missing=True
-            )
             backup = backups.get(name)
             # An artifact that did not exist before the promotion has no
             # original copy, and therefore no backup to restore from.
             has_original = backup is not None
             recoverable = has_original and os.path.exists(backup)
-            if has_original and not recoverable:
-                # The artifact existed before the promotion, but its backup is
-                # no longer on disk. The original content cannot be restored,
-                # and removing the promoted file would not restore it either.
-                # The file is therefore left in place, to be inspected by
-                # hand, and the rollback is recorded as incomplete.
-                failures.append(("missing", name, target, None))
-                sys.stderr.write(
-                    f"update_schemas: the original backup of {name} is missing, so the "
-                    "original content cannot be restored\n"
-                    f"update_schemas: the promoted file is left at {target} and has to be "
-                    "inspected by hand\n"
-                )
-                continue
+            target = None
+            restore = None
             try:
+                target = contained_path(
+                    target_root, name, f"the target for {name}", allow_missing=True
+                )
+                if has_original and not recoverable:
+                    # The artifact existed before the promotion, but its backup
+                    # is no longer on disk. The original content cannot be
+                    # restored, and removing the promoted file would not
+                    # restore it either. The file is therefore left in place,
+                    # to be inspected by hand, and the rollback is recorded
+                    # as incomplete.
+                    failures.append(("missing", name, target, None))
+                    sys.stderr.write(
+                        f"update_schemas: the original backup of {name} is missing, so the "
+                        "original content cannot be restored\n"
+                        f"update_schemas: the promoted file is left at {target} and has to be "
+                        "inspected by hand\n"
+                    )
+                    continue
                 if recoverable:
                     # Copy to a temporary name and move it into place, so the
                     # destination is never left partially overwritten.
@@ -665,11 +790,34 @@ def promote(artifacts, staging_dir, target_dir, trusted_root=None):
                     shutil.copy2(backup, restore)
                     os.replace(restore, target)
                     restored.add(name)
-                elif os.path.exists(target):
+                elif os.path.lexists(target):
                     os.remove(target)
                     restored.add(name)
             except Exception as rollback_error:
-                if recoverable:
+                shown_target = target or os.path.join(
+                    target_root, name.replace("/", os.sep)
+                )
+                # A restore that failed part way may leave its temporary
+                # file behind; remove it best-effort so it is not mistaken
+                # for repository content, and report it if it survives.
+                if restore is not None and os.path.lexists(restore):
+                    try:
+                        os.remove(restore)
+                    except OSError:
+                        failures.append(("new", name, restore, rollback_error))
+                        sys.stderr.write(
+                            f"update_schemas: the restore file for {name} is left "
+                            f"at {restore} and has to be removed by hand\n"
+                        )
+                if has_original and not recoverable:
+                    failures.append(("missing", name, shown_target, rollback_error))
+                    sys.stderr.write(
+                        f"update_schemas: the original backup of {name} is missing, so the "
+                        "original content cannot be restored\n"
+                        f"update_schemas: the promoted file is left at {shown_target} and has "
+                        "to be inspected by hand\n"
+                    )
+                elif recoverable:
                     failures.append(("backup", name, backup, rollback_error))
                     # The backup is the only recoverable copy of this file. It
                     # is deliberately kept, and its location is reported.
@@ -682,13 +830,13 @@ def promote(artifacts, staging_dir, target_dir, trusted_root=None):
                     # there is no original copy and no backup to keep. The
                     # file that the promotion created is left behind, and it
                     # has to be inspected and removed by hand.
-                    failures.append(("new", name, target, rollback_error))
+                    failures.append(("new", name, shown_target, rollback_error))
                     sys.stderr.write(
                         f"update_schemas: could not remove the newly created {name}: "
                         f"{rollback_error}\n"
                         f"update_schemas: {name} did not exist before the update, so there is "
                         "no original backup for it\n"
-                        f"update_schemas: the file the update created is left at {target} "
+                        f"update_schemas: the file the update created is left at {shown_target} "
                         "and has to be inspected and removed by hand\n"
                     )
         if failures:
@@ -717,7 +865,15 @@ def promote(artifacts, staging_dir, target_dir, trusted_root=None):
             # directories inside it. A recovery directory from an earlier
             # transaction, or one that still holds an un-restored backup, is
             # never removed.
-            for leftover in cleanup_transaction_dir(transaction_dir, backup_root):
+            try:
+                leftovers = cleanup_transaction_dir(transaction_dir, backup_root)
+            except Exception as cleanup_error:  # noqa: BLE001 - reported, never masking
+                sys.stderr.write(
+                    f"update_schemas: could not clean the transaction directory "
+                    f"{transaction_dir}: {cleanup_error}\n"
+                )
+                leftovers = []
+            for leftover in leftovers:
                 sys.stderr.write(
                     f"update_schemas: could not remove {leftover}\n"
                 )
@@ -737,7 +893,20 @@ def refresh(root=None):
     # link pointing outside the repository, the refresh stops before anything
     # is read, created or written.
     repository_root = canonical_repository_root(root)
-    schema_dir = canonical_schema_dir(root)
+    # Containment is established before anything is created: a missing
+    # schemas directory is created only at its checked location, and a
+    # schemas path that resolves outside the repository is rejected here,
+    # before the lock, staging, or any write exists.
+    schema_dir = contained_path(
+        repository_root, "schemas", "the schemas directory", allow_missing=True
+    )
+    if not os.path.lexists(schema_dir):
+        try:
+            os.makedirs(schema_dir)
+        except OSError as exc:
+            raise UpdateError(
+                f"the schemas directory could not be created: {schema_dir}: {exc}"
+            ) from exc
     lock_path = acquire_update_lock(schema_dir, repository_root)
     staging_dir = None
     try:
@@ -766,13 +935,9 @@ def refresh(root=None):
 
 
 def main():
-    try:
-        os.makedirs(SCHEMA_DIR, exist_ok=True)
-    except OSError as exc:
-        sys.stderr.write(
-            f"schema refresh failed: the schemas directory could not be created: {exc}\n"
-        )
-        return 1
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print("usage: python scripts/update_schemas.py  # refresh vendored schemas")
+        return 0
     try:
         refresh()
     except RollbackError as exc:

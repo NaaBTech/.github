@@ -14,7 +14,7 @@ body:
     attributes:
       label: Related repository or topic
       description: Which NaaB Tech project or organization standard does this question relate to?
-      placeholder: e.g., naab-tools, .github, general
+      placeholder: e.g., general, or the name of the repository
     validations:
       required: false
 

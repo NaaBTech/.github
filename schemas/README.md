@@ -51,7 +51,7 @@ The Apache-2.0 conditions above are applied here as a plain reading of the licen
 
 GitHub does not publish a separate JSON Schema for private vulnerability reporting forms. The documentation states that these forms use the same YAML syntax as issue forms, and that they support the `checkboxes`, `dropdown`, `input`, `markdown`, and `textarea` elements — notably **not** `upload`. The vulnerability schema is therefore derived from the issue forms schema by restricting the permitted element types and the permitted top-level keys.
 
-**`github-vulnerability-report-form.json` is a schema derived in this repository. It is not a schema published by GitHub, and it is not a SchemaStore schema.** Its `$id` points at its own path in this repository, not at a published URL. The restriction it encodes reflects GitHub's documented behavior at the time of derivation; it is not a guarantee of what GitHub accepts at any later point.
+**`github-vulnerability-report-form.json` is a schema derived in this repository. It is not a schema published by GitHub, and it is not a SchemaStore schema.** Its `$id` is the non-URL identifier `urn:naabtech:schemas:github-vulnerability-report-form`, deliberately not an `https` address: nothing is published at such an address, and an identifier that looks fetchable would invite tools to fetch a 404. The restriction it encodes reflects GitHub's documented behavior at the time of derivation; it is not a guarantee of what GitHub accepts at any later point.
 
 Reference: <https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository>
 
