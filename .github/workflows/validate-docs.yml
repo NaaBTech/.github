@@ -77,7 +77,7 @@ jobs:
           if ! git cat-file -e "${PR_HEAD}^{commit}" 2>/dev/null; then
             if [ -n "${PR_NUMBER}" ] && [ -n "${GITHUB_TOKEN}" ]; then
               GIT_TERMINAL_PROMPT=0 git -c credential.helper='' \
-                -c credential.helper='!f() { printf "username=x-access-token\npassword=%s\n" "${GITHUB_TOKEN}"; }; f' \
+                -c credential.helper='!f() { printf "username=x-access-token\npassword="; printenv GITHUB_TOKEN; }; f' \
                 fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
             fi
           fi
