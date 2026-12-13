@@ -29,6 +29,7 @@ import secrets
 import shutil
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -204,28 +205,51 @@ def canonical_schema_dir(root=None):
 # material, over HTTPS only, and to a size far above any real schema.
 DOWNLOAD_HOSTS = {"www.schemastore.org", "json.schemastore.org", "raw.githubusercontent.com"}
 MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024
+# Bound on the total time one download may take. The socket timeout passed to
+# urlopen applies per operation, so without an overall deadline a server
+# trickling bytes just under that timeout could hold a refresh open freely.
+DOWNLOAD_DEADLINE_SECONDS = 180
 
 
 class _ConfinedRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Follow redirects only to another confined HTTPS download host."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        parts = urllib.parse.urlsplit(newurl)
-        if parts.scheme != "https" or parts.hostname not in DOWNLOAD_HOSTS:
+        try:
+            parts = urllib.parse.urlsplit(newurl)
+            # Accessing .port validates it: a non-numeric or out-of-range port
+            # raises ValueError, as does a malformed bracketed host.
+            _port = parts.port
+            hostname = parts.hostname
+        except ValueError as exc:
+            raise UpdateError(f"refusing redirect to an untrusted URL: {newurl}") from exc
+        if parts.scheme != "https" or hostname not in DOWNLOAD_HOSTS:
             raise UpdateError(f"refusing redirect to an untrusted URL: {newurl}")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def download(url):
-    parts = urllib.parse.urlsplit(url)
-    if parts.scheme != "https" or parts.hostname not in DOWNLOAD_HOSTS:
+    try:
+        parts = urllib.parse.urlsplit(url)
+        _port = parts.port
+        hostname = parts.hostname
+    except ValueError as exc:
+        raise UpdateError(f"refusing schema URL outside the confined HTTPS hosts: {url}") from exc
+    if parts.scheme != "https" or hostname not in DOWNLOAD_HOSTS:
         raise UpdateError(f"refusing schema URL outside the confined HTTPS hosts: {url}")
     request = urllib.request.Request(url, headers={"User-Agent": "naabtech-docs-audit"})
     opener = urllib.request.build_opener(_ConfinedRedirectHandler())
     try:
         with opener.open(request, timeout=60) as response:
-            final = urllib.parse.urlsplit(response.geturl())
-            if final.scheme != "https" or final.hostname not in DOWNLOAD_HOSTS:
+            try:
+                final = urllib.parse.urlsplit(response.geturl())
+                _final_port = final.port
+                final_hostname = final.hostname
+            except ValueError as exc:
+                raise UpdateError(
+                    f"refusing response from an untrusted URL: {response.geturl()}"
+                ) from exc
+            if final.scheme != "https" or final_hostname not in DOWNLOAD_HOSTS:
                 raise UpdateError(f"refusing response from an untrusted URL: {response.geturl()}")
             try:
                 declared_length = int(response.headers.get("Content-Length", ""))
@@ -233,7 +257,25 @@ def download(url):
                 declared_length = None
             if declared_length is not None and declared_length > MAX_DOWNLOAD_BYTES:
                 raise UpdateError(f"download exceeds the size limit: {url}")
-            payload = response.read(MAX_DOWNLOAD_BYTES + 1)
+            chunks = []
+            total = 0
+            deadline = time.monotonic() + DOWNLOAD_DEADLINE_SECONDS
+            while total <= MAX_DOWNLOAD_BYTES:
+                if time.monotonic() >= deadline:
+                    raise UpdateError(
+                        f"download exceeded the time limit of "
+                        f"{DOWNLOAD_DEADLINE_SECONDS}s: {url}"
+                    )
+                # read1 returns after a single socket read, so the deadline
+                # is re-checked between arrivals rather than only after a
+                # full buffer or the end of the body.
+                read_once = getattr(response, "read1", response.read)
+                chunk = read_once(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+            payload = b"".join(chunks)
     except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
         raise UpdateError(f"downloading {url} failed: {exc}") from exc
     if len(payload) > MAX_DOWNLOAD_BYTES:
@@ -272,9 +314,13 @@ def apply_min_length_patch(schema):
     definitions = schema.setdefault("definitions", {})
     if not isinstance(definitions, dict):
         raise UpdateError("the issue forms schema has no usable definitions object")
-    base = definitions.get("validations", {})
+    if "validations" not in definitions:
+        raise UpdateError("the issue forms schema has no validations definition to extend")
+    base = definitions["validations"]
     if not isinstance(base, dict):
         raise UpdateError("the issue forms schema has no usable validations definition")
+    if not isinstance(base.get("properties"), dict):
+        raise UpdateError("the issue forms schema has no usable validations properties")
     base_description = base.get("description", "")
     if not isinstance(base_description, str):
         base_description = ""
@@ -375,6 +421,10 @@ def derive_vulnerability_schema(issue_forms_schema):
 
     if not isinstance(schema.get("properties"), dict):
         raise UpdateError("the issue forms schema has no usable properties object")
+    if schema.get("additionalProperties") is not False:
+        raise UpdateError(
+            "the issue forms schema does not forbid additional top-level properties"
+        )
     schema["properties"] = {
         key: value
         for key, value in schema["properties"].items()
@@ -409,7 +459,7 @@ def build_artifacts(downloads):
     for name in UPSTREAM_SCHEMAS:
         try:
             parsed[name] = json.loads(downloads[name].decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
             raise UpdateError(f"{name} could not be parsed as JSON: {exc}") from exc
         check_is_schema(name, parsed[name])
 
@@ -600,18 +650,28 @@ def release_update_lock(path):
     refresh taking its place), the replacement is left alone.
     """
     token = _LOCK_TOKENS.pop(os.path.normpath(path), None)
-    if token is not None:
-        try:
-            with open(path, encoding="utf-8") as handle:
-                current = handle.read()
-        except OSError:
-            current = ""
-        if current and f"token={token}" not in current.splitlines():
-            sys.stderr.write(
-                f"update_schemas: the lock {path} now belongs to another refresh; "
-                "leaving it in place\n"
-            )
-            return
+    if token is None:
+        # This process never acquired the lock, so it must not delete a file
+        # that may belong to a refresh in progress elsewhere.
+        sys.stderr.write(
+            f"update_schemas: the lock {path} was not acquired by this process; "
+            "leaving it in place\n"
+        )
+        return
+    try:
+        with open(path, encoding="utf-8") as handle:
+            current = handle.read()
+    except OSError:
+        current = None
+    if current is None or f"token={token}" not in current.splitlines():
+        # Empty, unreadable, or replaced content does not prove ownership: a
+        # second refresh may have created the file and not written its token
+        # yet. Leaving the file in place is the safe outcome in every case.
+        sys.stderr.write(
+            f"update_schemas: the lock {path} no longer carries this process's token; "
+            "leaving it in place\n"
+        )
+        return
     try:
         os.remove(path)
     except OSError as exc:
@@ -743,8 +803,11 @@ def promote(artifacts, staging_dir, target_dir, trusted_root=None):
                     transaction_dir, name, f"the backup for {name}", allow_missing=True
                 )
                 os.makedirs(os.path.dirname(backup), exist_ok=True)
-                shutil.copy2(target, backup)
+                # Record the intended backup path before copying, so that a
+                # copy that fails part way leaves a tracked partial file the
+                # cleanup below removes instead of an orphaned one.
                 backups[name] = backup
+                shutil.copy2(target, backup)
             else:
                 backups[name] = None
             os.replace(source, target)
@@ -779,14 +842,18 @@ def promote(artifacts, staging_dir, target_dir, trusted_root=None):
                     )
                     continue
                 if recoverable:
-                    # Copy to a temporary name and move it into place, so the
-                    # destination is never left partially overwritten.
-                    restore = contained_path(
-                        target_root,
-                        name.replace("/", os.sep) + ".naabtech-restore",
-                        f"the restore file for {name}",
-                        allow_missing=True,
+                    # Copy to a uniquely named temporary file in the target
+                    # directory and move it into place, so the destination
+                    # is never left partially overwritten and a pre-existing
+                    # file is never clobbered through a predictable name.
+                    restore_dir = os.path.dirname(target)
+                    os.makedirs(restore_dir, exist_ok=True)
+                    fd, restore = tempfile.mkstemp(
+                        prefix=os.path.basename(name) + ".",
+                        suffix=".naabtech-restore",
+                        dir=restore_dir,
                     )
+                    os.close(fd)
                     shutil.copy2(backup, restore)
                     os.replace(restore, target)
                     restored.add(name)
@@ -935,9 +1002,16 @@ def refresh(root=None):
 
 
 def main():
-    if sys.argv[1:] in (["-h"], ["--help"]):
+    args = sys.argv[1:]
+    if args in (["-h"], ["--help"]):
         print("usage: python scripts/update_schemas.py  # refresh vendored schemas")
         return 0
+    if args:
+        # Unknown arguments must never be ignored: this script writes to the
+        # repository, so a mistyped or unsupported flag (for example a hoped-
+        # for --dry-run) has to stop here instead of starting a refresh.
+        sys.stderr.write("usage: python scripts/update_schemas.py  # refresh vendored schemas\n")
+        return 2
     try:
         refresh()
     except RollbackError as exc:

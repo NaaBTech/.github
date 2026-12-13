@@ -145,6 +145,8 @@ If the same checks are needed in several repositories, the workflow has to be ma
    | `reusable-markdownlint.yml` | `contents: read` | none |
    | `reusable-release-drafter.yml` | `contents: write`, `pull-requests: read` | none (`GITHUB_TOKEN` is supplied by Actions) |
 
+   Two `reusable-auto-merge.yml` behaviors are worth knowing before calling it. GitHub's native auto-merge is queued only when the caller opts in with `allow-native-auto-merge: true` (the default is off, and the explicit SHA-pinned polling merge is used instead); with it on, an empty `required-checks` value, and no required status checks in branch protection, a merge can happen before any check has run. The reusable workflow also revokes any native auto-merge that is already queued unless the current run is itself eligible to queue it, and verifies afterwards that the queue is gone, so a stale queue from an earlier head or a manual click cannot merge under branch-protection rules alone.
+
 5. **If the shared workflow lives in a private repository**, grant access to the repositories that will use it: in the private repository, go to **Settings → Actions → General**, and in the **Access** section select **Accessible from repositories in the 'NaaBTech' organization**.
 
    Be aware of the trade-off: making a private repository accessible to Actions workflows in other repositories means outside collaborators on those repositories can indirectly access the private repository, and can view the logs of workflow runs that use it. Share a workflow from a private repository only when that is acceptable.

@@ -37,11 +37,14 @@ SCHEMA_SOURCE_DIR = os.path.abspath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "schemas")
 )
 
+import validate_docs  # noqa: E402
 from validate_docs import (  # noqa: E402
     EXPECTED_LABELS,
     ISSUE_FORM_SCHEMA,
     ISSUE_CONFIG_SCHEMA,
     VULNERABILITY_FORM_SCHEMA,
+    _is_valid_contact_url,
+    derive_discussion_schema,
     extract_link_targets,
     headings,
     load_schemas,
@@ -1303,6 +1306,59 @@ def run():
     finally:
         update_schemas.urllib.request.build_opener = original_build_opener
 
+    # Downloads are read in chunks under an overall deadline, so a slow or
+    # never-ending body cannot hold the refresh open indefinitely.
+    behavior += 1
+
+    class _ChunkedResponse:
+        headers = {}
+
+        def __init__(self, chunks):
+            self._chunks = list(chunks)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def geturl(self):
+            return "https://www.schemastore.org/chunked.json"
+
+        def read(self, _size=-1):
+            return self._chunks.pop(0) if self._chunks else b""
+
+    class _ChunkedOpener:
+        def __init__(self, chunks):
+            self._chunks = chunks
+
+        def open(self, _request, timeout=60):
+            return _ChunkedResponse(self._chunks)
+
+    original_build_opener = update_schemas.urllib.request.build_opener
+    original_deadline = update_schemas.DOWNLOAD_DEADLINE_SECONDS
+    try:
+        update_schemas.urllib.request.build_opener = (
+            lambda _handler: _ChunkedOpener([b"ab", b"cd", b"ef"])
+        )
+        joined = update_schemas.download("https://www.schemastore.org/chunked.json")
+        if joined != b"abcdef":
+            failures.append(f"schema refresh: chunked download wrong: {joined!r}")
+        update_schemas.urllib.request.build_opener = (
+            lambda _handler: _ChunkedOpener([b"x"] * 100)
+        )
+        update_schemas.DOWNLOAD_DEADLINE_SECONDS = -1
+        try:
+            update_schemas.download("https://www.schemastore.org/slow.json")
+        except update_schemas.UpdateError as exc:
+            if "time limit" not in str(exc):
+                failures.append(f"schema refresh: deadline error wrong: {exc!r}")
+        else:
+            failures.append("schema refresh: an expired download deadline was accepted")
+    finally:
+        update_schemas.urllib.request.build_opener = original_build_opener
+        update_schemas.DOWNLOAD_DEADLINE_SECONDS = original_deadline
+
     # ------------------------------------------------------------------
     # Behavior cases: file discovery rejects links that leave the repository.
     # ------------------------------------------------------------------
@@ -2061,11 +2117,14 @@ def run():
                 raise raised
 
             cli_buffer = _io.StringIO()
+            orig_argv = sys.argv
             try:
+                sys.argv = ["update_schemas.py"]
                 update_schemas.refresh = failing_refresh
                 with contextlib.redirect_stderr(cli_buffer):
                     exit_code = update_schemas.main()
             finally:
+                sys.argv = orig_argv
                 update_schemas.refresh = original_refresh
             cli_text = cli_buffer.getvalue()
             if exit_code == 0:
@@ -2305,11 +2364,14 @@ def run():
                 raise raised
 
             cli_buffer = _io.StringIO()
+            orig_argv = sys.argv
             try:
+                sys.argv = ["update_schemas.py"]
                 update_schemas.refresh = failing_refresh
                 with contextlib.redirect_stderr(cli_buffer):
                     exit_code = update_schemas.main()
             finally:
+                sys.argv = orig_argv
                 update_schemas.refresh = original_refresh
             cli_text = cli_buffer.getvalue()
             if exit_code == 0:
@@ -2962,11 +3024,14 @@ def run():
         )
 
     update_schemas.refresh = failing_refresh
+    orig_argv = sys.argv
     try:
+        sys.argv = ["update_schemas.py"]
         buffer = _io.StringIO()
         with contextlib.redirect_stderr(buffer):
             exit_code = update_schemas.main()
     finally:
+        sys.argv = orig_argv
         update_schemas.refresh = original_refresh
     stderr_text = buffer.getvalue()
     if exit_code == 0:
@@ -2994,11 +3059,14 @@ def run():
         raise update_schemas.UpdateError("injected generic failure")
 
     update_schemas.refresh = failing_refresh_generic
+    orig_argv = sys.argv
     try:
+        sys.argv = ["update_schemas.py"]
         buffer = _io.StringIO()
         with contextlib.redirect_stderr(buffer):
             exit_code = update_schemas.main()
     finally:
+        sys.argv = orig_argv
         update_schemas.refresh = original_refresh
     stderr_text = buffer.getvalue()
     if exit_code == 0:
@@ -3007,6 +3075,192 @@ def run():
         failures.append(
             f"schema updater: the generic handler claimed that nothing changed: {stderr_text!r}"
         )
+
+    # The schema updater CLI must reject unknown arguments without starting a
+    # refresh, and --help must not start one either.
+    behavior += 1
+    refresh_calls = []
+    original_refresh = update_schemas.refresh
+
+    def recording_refresh(root=None):
+        refresh_calls.append(root)
+        return {}
+
+    orig_argv = sys.argv
+    try:
+        update_schemas.refresh = recording_refresh
+        for bad_argv in (["update_schemas.py", "--bogus"], ["update_schemas.py", "--dry-run"],
+                         ["update_schemas.py", "-h", "extra"]):
+            sys.argv = bad_argv
+            err_buf = _io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                bad_exit = update_schemas.main()
+            if bad_exit != 2 or "usage:" not in err_buf.getvalue():
+                failures.append(
+                    f"schema updater CLI: arguments {bad_argv} gave exit={bad_exit} "
+                    f"stderr={err_buf.getvalue()!r}, expected usage with exit 2"
+                )
+        sys.argv = ["update_schemas.py", "--help"]
+        out_buf = _io.StringIO()
+        with contextlib.redirect_stdout(out_buf):
+            help_exit = update_schemas.main()
+        if help_exit != 0 or "usage:" not in out_buf.getvalue():
+            failures.append("schema updater CLI: --help did not print usage with exit 0")
+    finally:
+        sys.argv = orig_argv
+        update_schemas.refresh = original_refresh
+    if refresh_calls:
+        failures.append("schema updater CLI: a refresh ran for rejected or help arguments")
+
+    # Releasing a lock must never delete a lock this process does not own:
+    # neither a planted foreign lock nor its own lock after the file was
+    # truncated (a second refresh may have created it but not written yet).
+    behavior += 1
+    temp_root = make_temp_repo()
+    try:
+        owned = update_schemas.acquire_update_lock(temp_root, temp_root)
+        with open(owned, "w", encoding="utf-8") as handle:
+            handle.write("")
+        update_schemas.release_update_lock(owned)
+        if not os.path.exists(owned):
+            failures.append("schema refresh: releasing a truncated lock deleted the file")
+        else:
+            os.remove(owned)
+        planted = os.path.join(temp_root, update_schemas.LOCK_FILE_NAME)
+        with open(planted, "w", encoding="utf-8") as handle:
+            handle.write("pid=999999\ntoken=someone-else\n")
+        update_schemas.release_update_lock(planted)
+        if not os.path.exists(planted):
+            failures.append("schema refresh: releasing an unacquired lock deleted it")
+    finally:
+        shutil.rmtree(temp_root, ignore_errors=True)
+
+    # Malformed redirect and download URLs are refused as UpdateError, never
+    # as a bare ValueError from URL parsing.
+    behavior += 1
+    handler = update_schemas._ConfinedRedirectHandler()
+    probe_request = _urllib_request.Request("https://www.schemastore.org/start.json")
+    for bad_url in ("https://[::1/bad", "https://www.schemastore.org:bad/x.json",
+                    "https://www.schemastore.org:99999/x.json"):
+        try:
+            handler.redirect_request(probe_request, None, 302, "Found", {}, bad_url)
+        except update_schemas.UpdateError:
+            pass
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f"schema refresh: redirect to {bad_url} raised {exc!r}")
+        else:
+            failures.append(f"schema refresh: redirect to {bad_url} was accepted")
+    try:
+        update_schemas.download("https://[::1/bad")
+    except update_schemas.UpdateError:
+        pass
+    except Exception as exc:  # noqa: BLE001
+        failures.append(f"schema refresh: malformed download URL raised {exc!r}")
+    else:
+        failures.append("schema refresh: malformed download URL was accepted")
+
+    # The patch and derivation steps fail loudly when the upstream schema loses
+    # the structures they depend on, instead of inventing replacements.
+    behavior += 1
+    try:
+        update_schemas.apply_min_length_patch(
+            {"definitions": {"form_item": {"allOf": []}}}
+        )
+    except update_schemas.UpdateError:
+        pass
+    else:
+        failures.append("schema refresh: a missing validations definition was accepted")
+    minimal_schema = {
+        "definitions": {
+            "type": {
+                "enum": ["checkboxes", "dropdown", "input", "markdown", "textarea"]
+            },
+            "form_item": {
+                "allOf": [
+                    {"if": {"properties": {"type": {"const": kind}}}}
+                    for kind in (
+                        "checkboxes", "dropdown", "input", "markdown", "textarea")
+                ]
+            },
+        },
+        "properties": {"name": {}, "description": {}, "body": {}},
+    }
+    try:
+        update_schemas.derive_vulnerability_schema(minimal_schema)
+    except update_schemas.UpdateError:
+        pass
+    else:
+        failures.append(
+            "schema refresh: a schema without additionalProperties=false was accepted"
+        )
+
+    # A backup copy that fails part way leaves no partial file behind.
+    behavior += 1
+    temp_root = make_temp_repo()
+    try:
+        artifacts = {"f0.json": b'{"v": 0}\n', "f1.json": b'{"v": 1}\n'}
+        target_dir = seed_target(temp_root, artifacts)
+        staging = stage_for(temp_root, artifacts)
+        original_copy2 = shutil.copy2
+
+        def partial_copy2(source, destination, *args, **kwargs):
+            if update_schemas.BACKUP_DIR_NAME in str(destination):
+                with open(destination, "wb") as handle:
+                    handle.write(b"PARTIAL")
+                raise OSError("injected partial backup failure")
+            return original_copy2(source, destination, *args, **kwargs)
+
+        shutil.copy2 = partial_copy2
+        try:
+            update_schemas.promote(artifacts, staging, target_dir, temp_root)
+        except OSError:
+            pass
+        else:
+            failures.append("schema refresh: a partial backup failure did not raise")
+        finally:
+            shutil.copy2 = original_copy2
+        leftovers = []
+        for dirpath, _dirnames, filenames in os.walk(target_dir):
+            if update_schemas.BACKUP_DIR_NAME in dirpath:
+                leftovers.extend(os.path.join(dirpath, name) for name in filenames)
+        if leftovers:
+            failures.append(f"schema refresh: a partial backup was left behind: {leftovers}")
+        for name in artifacts:
+            with open(os.path.join(target_dir, name), "rb") as handle:
+                if handle.read() != b'{"original": true}\n':
+                    failures.append(f"schema refresh: {name} changed after a partial backup")
+    finally:
+        shutil.rmtree(temp_root, ignore_errors=True)
+
+    # A rollback restore must not clobber a pre-existing file that happens
+    # to sit at the old predictable restore path.
+    behavior += 1
+    temp_root = make_temp_repo()
+    try:
+        artifacts = {"f0.json": b'{"v": 0}\n', "f1.json": b'{"v": 1}\n'}
+        target_dir = seed_target(temp_root, artifacts)
+        staging = stage_for(temp_root, artifacts)
+        sentinel = os.path.join(target_dir, "f0.json.naabtech-restore")
+        with open(sentinel, "wb") as handle:
+            handle.write(b"SENTINEL\n")
+        original_replace, failing_replace = inject_promotion_failure(2)
+        os.replace = failing_replace
+        try:
+            update_schemas.promote(artifacts, staging, target_dir, temp_root)
+        except OSError:
+            pass
+        else:
+            failures.append("schema refresh: the injected promotion failure did not raise")
+        finally:
+            os.replace = original_replace
+        with open(sentinel, "rb") as handle:
+            if handle.read() != b"SENTINEL\n":
+                failures.append("schema refresh: a rollback clobbered a pre-existing file")
+        with open(os.path.join(target_dir, "f0.json"), "rb") as handle:
+            if handle.read() != b'{"original": true}\n':
+                failures.append("schema refresh: rollback did not restore f0.json")
+    finally:
+        shutil.rmtree(temp_root, ignore_errors=True)
 
     # Test anchor errors report the actual target path (not literal '{target}').
     behavior += 1
@@ -3242,6 +3496,379 @@ def run():
     )
     if "\n" in sync_labels._error_detail(multiline_err):
         failures.append("sync_labels: _error_detail did not collapse newlines to one line")
+
+    # ------------------------------------------------------------------
+    # Behavior cases: YAML alias expansion and merge keys.
+    # ------------------------------------------------------------------
+    behavior += 1
+    alias_lines = ["a: &a", "  - x", "  - y"]
+    previous = "a"
+    for level in range(1, 9):
+        alias_lines.append(f"b{level}: &b{level}")
+        alias_lines.extend([f"  - *{previous}"] * 8)
+        previous = f"b{level}"
+    _data, alias_err = parse_yaml_text("\n".join(alias_lines) + "\n")
+    if _data is not None or not alias_err or "expands to more than" not in alias_err:
+        failures.append(f"yaml aliases: expansion bomb was not rejected: {alias_err!r}")
+    _data, small_err = parse_yaml_text("base: &b\n  x: 1\nref: *b\n")
+    if small_err or _data is None or _data.get("ref") != {"x": 1}:
+        failures.append(f"yaml aliases: a small alias was rejected: {small_err!r}")
+
+    behavior += 1
+    merge_data, merge_err = parse_yaml_text(
+        "defaults: &def\n  label: Shared\n  required: true\n"
+        "body:\n  - type: input\n    id: x\n    attributes:\n"
+        "      <<: *def\n      label: Explicit wins\n"
+    )
+    if merge_err or merge_data["body"][0]["attributes"] != {
+        "label": "Explicit wins",
+        "required": True,
+    }:
+        failures.append(f"yaml merge keys: merged mapping wrong: {merge_err!r} {merge_data!r}")
+    _data, merge_dup_err = parse_yaml_text(
+        "a: &a\n  x: 1\nb:\n  <<: *a\n  x: 1\n  x: 2\n"
+    )
+    if _data is not None or not merge_dup_err or "duplicate key" not in merge_dup_err:
+        failures.append(
+            f"yaml merge keys: explicit duplicate after merge accepted: {merge_dup_err!r}"
+        )
+    seq_data, seq_err = parse_yaml_text(
+        "a: &a {x: 1, y: 1}\nb: &b {y: 2, z: 2}\nc:\n  <<: [*a, *b]\n  z: 3\n"
+    )
+    if seq_err or not seq_data or seq_data.get("c") != {"x": 1, "y": 1, "z": 3}:
+        failures.append(
+            f"yaml merge keys: sequence merge wrong: {seq_err!r} {seq_data!r}"
+        )
+
+    # ------------------------------------------------------------------
+    # Behavior cases: discussion schema derivation fails closed.
+    # ------------------------------------------------------------------
+    behavior += 1
+    discussion_types = ["checkboxes", "dropdown", "input", "markdown", "textarea"]
+    good_branches = [
+        {"if": {"properties": {"type": {"const": kind}}}}
+        for kind in discussion_types
+    ]
+    bad_schemas = {
+        "boolean schema": True,
+        "missing enum": {
+            "definitions": {"form_item": {"allOf": good_branches}},
+            "properties": {"body": {}},
+        },
+        "enum-form branches": {
+            "definitions": {
+                "type": {"enum": discussion_types + ["upload"]},
+                "form_item": {
+                    "allOf": [
+                        {"if": {"properties": {"type": {"enum": ["input"]}}}}
+                    ]
+                },
+            },
+            "properties": {"body": {}},
+        },
+        "missing branch": {
+            "definitions": {
+                "type": {"enum": discussion_types},
+                "form_item": {"allOf": good_branches[:2]},
+            },
+            "properties": {"body": {}},
+        },
+        "duplicated branch": {
+            "definitions": {
+                "type": {"enum": discussion_types},
+                "form_item": {"allOf": good_branches + [good_branches[0]]},
+            },
+            "properties": {"body": {}},
+        },
+    }
+    for bad_label, bad_schema in bad_schemas.items():
+        try:
+            derive_discussion_schema(bad_schema)
+        except ValueError:
+            pass
+        else:
+            failures.append(f"discussion schema: a {bad_label} was accepted")
+
+    # ------------------------------------------------------------------
+    # Behavior cases: heading anchors match GitHub slugger rules.
+    # ------------------------------------------------------------------
+    behavior += 1
+    heading_cases = (
+        ("## Usage\n\n## Usage\n\n## Usage 1\n", {"usage", "usage-1", "usage-1-1"}),
+        ("## Usage 1\n\n## Usage\n\n## Usage\n", {"usage", "usage-1", "usage-2"}),
+        ("## _foo_\n\n## foo <br>\n\n## a < b > c\n", {"foo", "foo-1", "a--b--c"}),
+        ("Line one\nLine two\n===\n", {"line-one-line-two"}),
+        (">  ## Two\n", {"two"}),
+        ("## See <https://example.com>\n", {"see-httpsexamplecom"}),
+    )
+    for heading_text, expected_anchors in heading_cases:
+        temp_root = make_temp_repo(files={"doc.md": heading_text})
+        try:
+            got_anchors = headings(os.path.join(temp_root, "doc.md"))
+            if got_anchors != expected_anchors:
+                failures.append(
+                    f"heading anchors: {heading_text!r} gave {sorted(got_anchors)}, "
+                    f"expected {sorted(expected_anchors)}"
+                )
+        finally:
+            shutil.rmtree(temp_root, ignore_errors=True)
+
+    behavior += 1
+    temp_root = make_temp_repo()
+    try:
+        bom_path = os.path.join(temp_root, "bom.md")
+        with open(bom_path, "wb") as handle:
+            handle.write(b"\xef\xbb\xbf# Title Here\n")
+        bom_anchors = headings(bom_path)
+        if bom_anchors != {"title-here"}:
+            failures.append(f"heading anchors: BOM file anchors wrong: {sorted(bom_anchors)}")
+    finally:
+        shutil.rmtree(temp_root, ignore_errors=True)
+
+    # ------------------------------------------------------------------
+    # Behavior cases: Markdown link scanner semantics and scale.
+    # ------------------------------------------------------------------
+    behavior += 1
+    scanner_cases = (
+        ("[foo\n\nbar](MISSING.md)\n", []),
+        ("[foo\nbar](OK.md)\n", ["OK.md"]),
+        ("[r]:\n  MISSING.md\n", ["MISSING.md"]),
+        ("[r]: FIRST.md\n[r]: SECOND.md\n", ["FIRST.md"]),
+        ("> [r]: QUOTED.md\n", ["QUOTED.md"]),
+        ("# T\n\n    - [x](CODE.md)\n\n[y](OK.md)\n", ["OK.md"]),
+        ("- item\n\n    - [x](NESTED.md)\n", ["NESTED.md"]),
+        ("- item\n\n    1.2.3 [x](CODE.md)\n\n[y](OK.md)\n", ["OK.md"]),
+        ("- item\n\n    --flag [x](CODE.md)\n\n[y](OK.md)\n", ["OK.md"]),
+        ("[x](MISSING.md\n", []),
+        ("<a href=MISSING.md>x</a>\n", ["MISSING.md"]),
+        ('<a href="a&amp;b.md">x</a>\n', ["a&b.md"]),
+    )
+    for scanner_text, expected_targets in scanner_cases:
+        got_targets = extract_link_targets(scanner_text)
+        if got_targets != expected_targets:
+            failures.append(
+                f"markdown scanner: {scanner_text!r} gave {got_targets}, "
+                f"expected {expected_targets}"
+            )
+
+    behavior += 1
+    if extract_link_targets("](" * 6000 + "x.md)\n") != []:
+        failures.append("markdown scanner: repeated '](' without '[' produced targets")
+    many_links = extract_link_targets("[x](a.md)\n" * 3000)
+    if many_links != ["a.md"] * 3000:
+        failures.append("markdown scanner: repeated valid links were not all extracted")
+
+    # ------------------------------------------------------------------
+    # Behavior cases: contact URL validation and malformed form types.
+    # ------------------------------------------------------------------
+    behavior += 1
+    for bad_url in ("https://example.com:bad/x", "https://example.com:99999/x",
+                    "https://[::1/bad", "https://example.com:0x/x"):
+        try:
+            valid = _is_valid_contact_url(bad_url)
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f"contact url: {bad_url!r} raised {exc!r}")
+            continue
+        if valid:
+            failures.append(f"contact url: invalid URL accepted: {bad_url!r}")
+    if not _is_valid_contact_url("https://example.com:8443/x"):
+        failures.append("contact url: a valid URL with a port was rejected")
+
+    behavior += 1
+    malformed_data, malformed_err = parse_yaml_text(
+        "name: Malformed type\ndescription: Type is a list.\n"
+        "body:\n  - type: [input]\n    id: x\n    attributes:\n      label: X\n"
+    )
+    try:
+        malformed_errors = (
+            []
+            if malformed_err
+            else validate_form_document("bad.yml", malformed_data, ISSUE_FORM_SCHEMA)
+        )
+    except Exception as exc:  # noqa: BLE001
+        failures.append(f"form validation: a list element type raised {exc!r}")
+    else:
+        if malformed_err or not malformed_errors:
+            failures.append("form validation: a list element type produced no error")
+    dated_data, dated_err = parse_yaml_text(
+        "name: Dated key\ndescription: Has a date key.\n2026-01-01: value\n"
+        "body:\n  - type: input\n    id: x\n    attributes:\n      label: X\n"
+    )
+    try:
+        dated_errors = (
+            []
+            if dated_err
+            else validate_form_document("dated.yml", dated_data, ISSUE_FORM_SCHEMA)
+        )
+    except Exception as exc:  # noqa: BLE001
+        failures.append(f"form validation: a date key raised {exc!r}")
+    else:
+        if dated_err or not dated_errors:
+            failures.append("form validation: a date key produced no error")
+
+    # ------------------------------------------------------------------
+    # Behavior cases: filename case, backslash targets, empty directories.
+    # ------------------------------------------------------------------
+    behavior += 1
+    temp_root = make_temp_repo(files={
+        "README.md": "# Root\n",
+        ".github/ISSUE_TEMPLATE/EXTRA.YML": (
+            "name: Extra form\ndescription: An uppercase-extension form.\n"
+            "body:\n  - type: input\n    id: x\n    attributes:\n      label: X\n"
+        ),
+    })
+    try:
+        _errors, warnings = run_checks(temp_root)
+        if not any(
+            ".github/ISSUE_TEMPLATE/EXTRA.YML" in message and "FORM_FILES" in message
+            for message in warnings
+        ):
+            failures.append(
+                "file discovery: an uppercase-extension form was not validated "
+                f"as a form (warnings were {warnings})"
+            )
+    finally:
+        shutil.rmtree(temp_root, ignore_errors=True)
+
+    behavior += 1
+    temp_root = make_temp_repo(files={
+        "README.md": "# Root\n\n[x](docs\\guide.md)\n",
+        "docs/guide.md": "# Guide\n",
+    })
+    try:
+        errors, _warnings = run_checks(temp_root)
+        if not any("does not exist" in message for message in errors):
+            failures.append(
+                f"markdown links: a backslash target was accepted: {errors}"
+            )
+    finally:
+        shutil.rmtree(temp_root, ignore_errors=True)
+
+    behavior += 1
+    temp_root = make_temp_repo(files={"README.md": "# Root\n"})
+    try:
+        os.makedirs(os.path.join(temp_root, "empty-dir"))
+        with open(os.path.join(temp_root, "README.md"), "w", encoding="utf-8") as handle:
+            handle.write("# Test\n\n" + layout_tree_for(temp_root))
+        errors, _warnings = run_checks(temp_root)
+        layout_msgs = [m for m in errors if "layout tree" in m]
+        if layout_msgs:
+            failures.append(
+                f"layout tree: an empty directory was reported as missing: {layout_msgs}"
+            )
+    finally:
+        shutil.rmtree(temp_root, ignore_errors=True)
+
+    behavior += 1
+    temp_root = make_temp_repo(files={"README.md": "# Root\n", "a.md": "# A\n"})
+    try:
+        original_isfile = os.path.isfile
+
+        def fake_isfile(path):
+            if os.path.basename(str(path)) == "a.md":
+                return False
+            return original_isfile(path)
+
+        os.path.isfile = fake_isfile
+        try:
+            _files, rejected = repo_files(temp_root, (".md",))
+        finally:
+            os.path.isfile = original_isfile
+        if not any(
+            name == "a.md" and "not a regular file" in reason
+            for name, reason in rejected
+        ):
+            failures.append(f"file discovery: a non-regular file was not rejected: {rejected}")
+    finally:
+        shutil.rmtree(temp_root, ignore_errors=True)
+
+    # ------------------------------------------------------------------
+    # Behavior cases: validator CLI arguments.
+    # ------------------------------------------------------------------
+    behavior += 1
+    orig_argv = sys.argv
+    try:
+        for argv, expected_exit in (
+            (["validate_docs.py", ""], 2),
+            (["validate_docs.py", "-h"], 0),
+            (["validate_docs.py", "--bogus"], 2),
+            (["validate_docs.py", "a", "b"], 2),
+            (["validate_docs.py", "definitely-not-a-directory-xyz"], 2),
+        ):
+            sys.argv = argv
+            out_buf = _io.StringIO()
+            err_buf = _io.StringIO()
+            with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                cli_exit = validate_docs.main()
+            if cli_exit != expected_exit:
+                failures.append(
+                    f"validator CLI: {argv} gave exit={cli_exit}, expected {expected_exit}"
+                )
+    finally:
+        sys.argv = orig_argv
+
+    # ------------------------------------------------------------------
+    # Behavior cases: sync_labels error detail and request headers.
+    # ------------------------------------------------------------------
+    behavior += 1
+    truncated_err = _urllib_error.HTTPError(
+        "https://api.github.com/repos/NaaBTech/test-repo/labels",
+        502,
+        "Bad Gateway",
+        {},
+        _io.BytesIO(b'{"message": "x"}'),
+    )
+
+    def exploding_read(_size=-1):
+        raise _http_client.IncompleteRead(b'{"message": "x"}')
+
+    truncated_err.read = exploding_read
+    try:
+        detail = sync_labels._error_detail(truncated_err)
+    except Exception as exc:  # noqa: BLE001
+        failures.append(f"sync_labels: _error_detail raised on a truncated body: {exc!r}")
+    else:
+        if "502" not in detail:
+            failures.append(f"sync_labels: _error_detail lost the status: {detail!r}")
+
+    behavior += 1
+    captured = []
+
+    class _CreatedResponse:
+        status = 201
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    def recording_open(request, **_kwargs):
+        captured.append(request)
+        return _CreatedResponse()
+
+    orig_open = sync_labels._open
+    sync_labels._open = recording_open
+    try:
+        with contextlib.redirect_stdout(_io.StringIO()):
+            header_exit = sync_labels.sync_api("NaaBTech/test-repo", token="dummy")
+    finally:
+        sync_labels._open = orig_open
+    if header_exit != 0 or not captured:
+        failures.append("sync_labels: header probe did not create labels cleanly")
+    elif captured[0].get_header("Content-type") != "application/json":
+        failures.append(
+            "sync_labels: request did not send Content-Type: application/json "
+            f"(got {captured[0].get_header('Content-type')!r})"
+        )
+
+    behavior += 1
+    quoted = sync_labels._double_quote('a"b$c`d\\e')
+    if quoted != '"a\\"b\\$c\\`d\\\\e"':
+        failures.append(f"sync_labels: shell quoting wrong: {quoted!r}")
+    exported = sync_labels.export_gh_commands("NaaBTech/test-repo")
+    if 'gh label create "bug" --color "d73a4a"' not in exported:
+        failures.append("sync_labels: exported commands lost their quoting shape")
 
     checked = negative + positive + behavior
     applicable = checked + skipped

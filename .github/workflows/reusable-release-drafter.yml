@@ -22,6 +22,21 @@ jobs:
       pull-requests: read
 
     steps:
+      # The configuration name is a filename inside .github/; reject
+      # absolute paths, parent traversal, and leading-dash values before
+      # the action reads a path built from it.
+      - name: Validate the configuration name
+        env:
+          CONFIG_NAME: ${{ inputs.config-name }}
+        run: |
+          set -euo pipefail
+          case "${CONFIG_NAME}" in
+            ""|"."|/*|-*|*..*|*\\*)
+              echo "::error::config-name must be a relative filename inside .github/ (got '${CONFIG_NAME}')."
+              exit 1
+              ;;
+          esac
+
       - name: Update draft release notes
         uses: release-drafter/release-drafter@d1a19e60e81a7e650d00a7de9277f87e439117ea  # v7.11.0
         with:

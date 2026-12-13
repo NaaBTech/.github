@@ -40,6 +40,10 @@ categories:
       label: 'patch'
   - type: 'version-resolver'
     semver-increment: 'patch'
+  # At most one category may omit `when`; it receives every change that no
+  # labeled category above matched, so unlabelled merges still appear in
+  # the draft release notes instead of vanishing from them.
+  - title: '📦 Other changes'
 # v7 template variables are $TITLE/$NUMBER/$AUTHORS; the pre-v7 $CHANGE_*
 # names are not substituted and would render literally in release notes.
 change-template: '- $TITLE (#$NUMBER) $AUTHORS'
