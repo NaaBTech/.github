@@ -36,6 +36,18 @@ jobs:
         with:
           node-version: '22'
 
+      # A fresh checkout never contains node_modules, so the locked-install
+      # branch in the lint step below is reachable only because the tree is
+      # installed here, from the caller's own lockfile, when one is present.
+      - name: Install the locked dependency tree when a lockfile is present
+        run: |
+          set -euo pipefail
+          if [ -f package.json ] && [ -f package-lock.json ] && grep -Eq '"markdownlint(-cli)?"' package-lock.json; then
+            npm ci --ignore-scripts --no-audit --no-fund
+          else
+            echo "No markdownlint lockfile entry; the pinned markdownlint-cli fallback will be used."
+          fi
+
       - name: Run markdownlint
         env:
           LINT_CONFIG: ${{ inputs.config }}
@@ -63,4 +75,5 @@ jobs:
             exit 1
           fi
           read -r -a globs <<< "${LINT_GLOB}"
-          npx "${tool[@]}" "${args[@]}" "${globs[@]}"
+          # '--' keeps a glob token from ever being parsed as a CLI option.
+          npx "${tool[@]}" "${args[@]}" -- "${globs[@]}"

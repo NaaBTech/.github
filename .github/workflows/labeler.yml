@@ -28,3 +28,7 @@ jobs:
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
           configuration-path: .github/labeler.yml
+          # Remove managed labels that no longer match the changed files,
+          # so a label cannot outlive the paths that earned it (for example
+          # after a synchronize removes the security-relevant files).
+          sync-labels: 'true'

@@ -17,6 +17,7 @@ Usage:
 """
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -134,7 +135,7 @@ def _error_detail(exc):
     parts = [f"HTTP {exc.code} {exc.reason}".strip()]
     try:
         body = exc.read()
-    except (AttributeError, OSError, ValueError):
+    except (AttributeError, OSError, ValueError, http.client.HTTPException):
         body = b""
     if body:
         text = " ".join(body.decode("utf-8", errors="replace").split())
@@ -148,16 +149,31 @@ def _error_detail(exc):
     return "; ".join(parts)
 
 
+def _double_quote(value):
+    """Quote a value for a POSIX double-quoted shell context.
+
+    The exported commands are meant to be pasted into a shell, so characters
+    that stay special inside double quotes must be escaped even though the
+    current label texts contain none of them.
+    """
+    escaped = (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("$", "\\$")
+        .replace("`", "\\`")
+    )
+    return f'"{escaped}"'
+
+
 def export_gh_commands(repo=None):
     """Output gh CLI commands to create the standard labels."""
     target = f" --repo {shlex.quote(repo)}" if repo else ""
     lines = [f"# Standard labels for NaaB Tech repositories{target}"]
     for label in STANDARD_LABELS:
-        name = label["name"]
-        color = label["color"]
-        desc = label["description"]
         lines.append(
-            f'gh label create "{name}" --color "{color}" --description "{desc}" --force{target}'
+            f"gh label create {_double_quote(label['name'])} "
+            f"--color {_double_quote(label['color'])} "
+            f"--description {_double_quote(label['description'])} --force{target}"
         )
     return "\n".join(lines)
 
@@ -186,6 +202,7 @@ def sync_api(repo, token, dry_run=False):
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
+        "Content-Type": "application/json",
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "NaaBTech-Label-Sync",
     }

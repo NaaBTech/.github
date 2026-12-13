@@ -134,7 +134,7 @@ def load_schema(root, relative):
         # utf-8-sig also tolerates a byte-order mark, which some editors add.
         with open(resolved, encoding="utf-8-sig") as handle:
             schema = json.load(handle)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise SystemExit(f"schema {relative} could not be read as JSON: {exc}") from exc
     try:
         schema_validator(schema).check_schema(schema)
@@ -248,16 +248,22 @@ ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 # scanner rather than a pattern, because link text may nest brackets and a
 # target may contain balanced parentheses.
 
-# Reference-style link definitions: [label]: target. Footnote definitions
-# ([^1]: ...) are not links, so a label starting with '^' is excluded.
+# Reference-style link definitions: [label]: target, optionally with the
+# destination on the following line (CommonMark allows both, including
+# inside blockquotes). Footnote definitions ([^1]: ...) are not links, so a
+# label starting with '^' is excluded. Group 1 is the label, group 2 the
+# target; extract_link_targets keeps only the first definition per label.
 REFERENCE_LINK_PATTERN = re.compile(
-    r"^[ \t]{0,3}\[(?!\^)(?:[^\]\\]|\\.)+\]:[ \t]*(<[^>]*>|\S+)", re.MULTILINE
+    r"^[ \t]{0,3}(?:>[ \t]{0,3})*\[(?!\^)((?:[^\]\\]|\\.)+)\]:"
+    r"(?:[ \t]*(?:\n[ \t]*)?)(<[^>]*>|\S+)",
+    re.MULTILINE,
 )
 
 # HTML links and images, whose targets are files in the repository too.
+# Quoted and unquoted attribute values are all accepted.
 HTML_LINK_PATTERN = re.compile(
     r"<(?:a\b[^>]*?(?<![A-Za-z0-9_-])href|img\b[^>]*?(?<![A-Za-z0-9_-])src)"
-    r"\s*=\s*(?:\"([^\"]*)\"|'([^']*)')",
+    r"\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+))",
     re.IGNORECASE,
 )
 
@@ -276,11 +282,26 @@ class UniqueKeyLoader(yaml.SafeLoader):
 
 
 def _construct_unique_mapping(loader, node, deep=False):
+    # Resolve YAML merge keys (<<) first. flatten_mapping prepends the merged
+    # pairs to the explicit ones; explicit keys then override merged keys by
+    # assignment order. Duplicate detection therefore tracks the two sections
+    # separately: a repeated explicit key is an error, an explicit key that
+    # repeats a merged key is the intended override, and repeats within the
+    # merged section follow ordinary mapping assignment.
+    explicit_count = sum(
+        1 for key_node, _value_node in node.value
+        if key_node.tag != "tag:yaml.org,2002:merge"
+    )
+    loader.flatten_mapping(node)
+    merged_count = len(node.value) - explicit_count
     mapping = {}
-    for key_node, value_node in node.value:
+    seen_explicit = set()
+    for index, (key_node, value_node) in enumerate(node.value):
         key = loader.construct_object(key_node, deep=deep)
+        in_explicit_section = index >= merged_count
         try:
-            duplicate = key in mapping
+            hash(key)
+            duplicate = in_explicit_section and key in seen_explicit
         except TypeError as exc:
             # An unhashable key cannot be stored in a mapping. PyYAML raises a
             # bare TypeError for this; it is turned into a normal YAML error
@@ -298,6 +319,8 @@ def _construct_unique_mapping(loader, node, deep=False):
                 f"found duplicate key {key!r}",
                 key_node.start_mark,
             )
+        if in_explicit_section:
+            seen_explicit.add(key)
         mapping[key] = loader.construct_object(value_node, deep=deep)
     return mapping
 
@@ -307,23 +330,89 @@ UniqueKeyLoader.add_constructor(
 )
 
 
+# Bound on the size of a parsed YAML document after alias expansion. Aliases
+# make PyYAML produce a shared-object graph whose expanded (per-use) size can
+# be exponential in the size of the text, and the schema and boolean-key
+# checks walk the expanded form, so an unbounded expansion is a hang.
+MAX_EXPANDED_YAML_NODES = 100_000
+
+
+def _expanded_node_count(root):
+    """Return the expanded node count of a parsed document, capped at the limit.
+
+    Aliases are counted once per use. Sizes are memoised by identity over the
+    shared-object graph the aliases create, so the count itself is linear in
+    the number of distinct objects. An alias cycle expands without bound and
+    is reported as over the limit. The traversal is iterative, so deeply
+    nested documents cannot exhaust the call stack here.
+    """
+    if not isinstance(root, (dict, list)):
+        return 1
+    cap = MAX_EXPANDED_YAML_NODES + 1
+    memo = {}
+    active = set()
+
+    def children(node):
+        if isinstance(node, dict):
+            return [part for pair in node.items() for part in pair]
+        return list(node)
+
+    # Frames are [node, child iterator, running total].
+    stack = [[root, iter(children(root)), 1]]
+    active.add(id(root))
+    exhausted = object()
+    while stack:
+        frame = stack[-1]
+        node, iterator = frame[0], frame[1]
+        child = next(iterator, exhausted)
+        if child is exhausted:
+            memo[id(node)] = min(frame[2], cap)
+            active.discard(id(node))
+            stack.pop()
+            if stack:
+                stack[-1][2] = min(stack[-1][2] + memo[id(node)], cap)
+            continue
+        if not isinstance(child, (dict, list)):
+            frame[2] = min(frame[2] + 1, cap)
+            continue
+        child_id = id(child)
+        if child_id in memo:
+            frame[2] = min(frame[2] + memo[child_id], cap)
+            continue
+        if child_id in active:
+            return cap
+        active.add(child_id)
+        stack.append([child, iter(children(child)), 1])
+    return memo.get(id(root), 1)
+
+
 def parse_yaml_text(text):
     """Parse YAML text. Returns (data, error_message). error_message is None on success."""
     try:
-        return yaml.load(text, Loader=UniqueKeyLoader), None
+        data = yaml.load(text, Loader=UniqueKeyLoader)
     except RecursionError as exc:
         # Pathologically nested flow collections exhaust the parser stack;
         # that is a document problem to report, not a crash.
         return None, f"YAML parse error: document is nested too deeply ({exc})"
     except yaml.YAMLError as exc:
         return None, "YAML parse error: " + str(exc).replace("\n", " ")
+    if _expanded_node_count(data) > MAX_EXPANDED_YAML_NODES:
+        return None, (
+            "YAML parse error: document expands to more than "
+            f"{MAX_EXPANDED_YAML_NODES} nodes through aliases"
+        )
+    return data, None
 
 
 def schema_errors(name, data, schema):
     """Validate a document against a JSON Schema. Returns a list of error strings."""
     validator = schema_validator(schema)(schema)
     errors = []
-    for error in sorted(validator.iter_errors(data), key=lambda e: list(e.path)):
+    # Path elements can be of mixed, mutually incomparable types (YAML dates
+    # or integers as keys), so sort on their string forms.
+    for error in sorted(
+        validator.iter_errors(data), key=lambda e: [str(part) for part in e.path]
+    ):
         location = "/".join(str(part) for part in error.absolute_path) or "<document>"
         errors.append(f"{name}: schema: {location}: {error.message}")
     return errors
@@ -420,7 +509,9 @@ def form_rule_errors(name, data, expected_labels=None):
         if not isinstance(attributes, dict):
             attributes = {}
 
-        if item_type in INPUT_TYPES:
+        # A non-string type (for example a list) is unhashable and must not be
+        # tested against the set; the schema reports it separately.
+        if isinstance(item_type, str) and item_type in INPUT_TYPES:
             inputs += 1
             label = attributes.get("label")
             if isinstance(label, str) and label.strip():
@@ -516,8 +607,15 @@ def _is_valid_contact_url(url):
     """True when url is a whitespace-free http(s) URL with a host."""
     if not url or any(char.isspace() or ord(char) < 0x20 for char in url):
         return False
-    parts = urllib.parse.urlsplit(url)
-    return parts.scheme.lower() in ("http", "https") and bool(parts.hostname)
+    try:
+        parts = urllib.parse.urlsplit(url)
+        # Accessing .port validates it: a non-numeric or out-of-range port
+        # raises ValueError, as does a malformed bracketed host.
+        _port = parts.port
+        hostname = parts.hostname
+    except ValueError:
+        return False
+    return parts.scheme.lower() in ("http", "https") and bool(hostname)
 
 
 def validate_config_document(name, data, schema):
@@ -554,29 +652,72 @@ DISCUSSION_TYPES = ("checkboxes", "dropdown", "input", "markdown", "textarea")
 DISCUSSION_TOP_LEVEL = ("title", "labels", "body")
 
 
+def _branch_const(branch):
+    """The element type a form_item branch constrains, or None if unrecognizable."""
+    if not isinstance(branch, dict):
+        return None
+    condition = branch.get("if")
+    if not isinstance(condition, dict):
+        return None
+    properties = condition.get("properties")
+    if not isinstance(properties, dict):
+        return None
+    type_property = properties.get("type")
+    if not isinstance(type_property, dict):
+        return None
+    return type_property.get("const")
+
+
 def derive_discussion_schema(issue_form_schema):
-    """Derive a JSON Schema for GitHub Discussion category forms."""
+    """Derive a JSON Schema for GitHub Discussion category forms.
+
+    Raises ValueError when the source schema does not have the expected
+    shape. Failing closed matters here: silently dropping an unrecognizable
+    branch would produce a permissive schema that accepts discussion forms
+    GitHub rejects (for example an ``upload`` element).
+    """
+    if not isinstance(issue_form_schema, dict):
+        raise ValueError("the issue forms schema is not a JSON object")
     schema = json.loads(json.dumps(issue_form_schema))
-    definitions = schema.get("definitions", {})
+    definitions = schema.get("definitions")
+    if not isinstance(definitions, dict):
+        raise ValueError("the issue forms schema has no usable definitions object")
     type_def = definitions.get("type")
-    if isinstance(type_def, dict) and isinstance(type_def.get("enum"), list):
-        type_def["enum"] = [value for value in type_def["enum"] if value in DISCUSSION_TYPES]
+    if not isinstance(type_def, dict) or not isinstance(type_def.get("enum"), list):
+        raise ValueError("the issue forms schema has no usable element-type enum")
+    enum = type_def["enum"]
+    if any(not isinstance(value, str) for value in enum) or len(set(enum)) != len(enum):
+        raise ValueError("the element-type enum contains duplicate or non-string values")
+    missing = [value for value in DISCUSSION_TYPES if value not in enum]
+    if missing:
+        raise ValueError(f"the element-type enum is missing discussion types {missing}")
+    type_def["enum"] = [value for value in enum if value in DISCUSSION_TYPES]
+
     form_item = definitions.get("form_item")
-    if isinstance(form_item, dict) and isinstance(form_item.get("allOf"), list):
-        form_item["allOf"] = [
-            branch
-            for branch in form_item["allOf"]
-            if isinstance(branch, dict)
-            and isinstance(branch.get("if"), dict)
-            and isinstance(branch["if"].get("properties"), dict)
-            and isinstance(branch["if"]["properties"].get("type"), dict)
-            and branch["if"]["properties"]["type"].get("const") in DISCUSSION_TYPES
-        ]
+    if not isinstance(form_item, dict) or not isinstance(form_item.get("allOf"), list):
+        raise ValueError("the issue forms schema has no usable form_item branches")
+    kept = []
+    kept_consts = []
+    for branch in form_item["allOf"]:
+        const = _branch_const(branch)
+        if not isinstance(const, str):
+            raise ValueError("a form_item branch has no recognizable element type")
+        if const in DISCUSSION_TYPES:
+            kept.append(branch)
+            kept_consts.append(const)
+    if set(kept_consts) != set(DISCUSSION_TYPES) or len(kept) != len(DISCUSSION_TYPES):
+        raise ValueError(
+            "expected exactly one form_item branch per element type "
+            f"{sorted(DISCUSSION_TYPES)}, kept {sorted(kept_consts)}"
+        )
+    form_item["allOf"] = kept
+
     properties = schema.get("properties")
-    if isinstance(properties, dict):
-        schema["properties"] = {
-            key: value for key, value in properties.items() if key in DISCUSSION_TOP_LEVEL
-        }
+    if not isinstance(properties, dict):
+        raise ValueError("the issue forms schema has no usable properties object")
+    schema["properties"] = {
+        key: value for key, value in properties.items() if key in DISCUSSION_TOP_LEVEL
+    }
     schema["required"] = ["body"]
     return schema
 
@@ -587,7 +728,10 @@ def validate_discussion_document(name, data, expected_labels=None, schema=None):
         return [f"{name}: the document must be a mapping"]
     active_schema = schema
     if active_schema is None:
-        active_schema = derive_discussion_schema(_lazy_schema("ISSUE_FORM_SCHEMA"))
+        try:
+            active_schema = derive_discussion_schema(_lazy_schema("ISSUE_FORM_SCHEMA"))
+        except ValueError as exc:
+            return [f"{name}: could not derive the discussion form schema: {exc}"]
     errors = schema_errors(name, data, active_schema)
     if "title" in data and not isinstance(data["title"], str):
         errors.append(
@@ -629,6 +773,30 @@ def strip_code_blocks(text):
     fence_len = 0
     previous_blank = True
     in_indented_code = False
+    in_list = False
+    in_quote = False
+
+    def note_content(content_line, after_blank):
+        # Track list/block quote context from kept content lines, so that an
+        # indented list-marker line inside a list is read as content while
+        # the same line at top level after a blank line is indented code.
+        nonlocal in_list, in_quote
+        content = content_line.strip()
+        if not content:
+            return
+        expanded_content = content_line.expandtabs(4)
+        indent = len(expanded_content) - len(expanded_content.lstrip())
+        if re.match(r"(?:[-+*]|\d{1,9}[.)])\s", content):
+            in_list = True
+        elif after_blank and indent < 2 and not content.startswith(">"):
+            in_list = False
+        if content.startswith(">"):
+            in_quote = True
+        elif after_blank and indent < 2:
+            in_quote = False
+        if re.match(r"(?:>[ \t]{0,3})*#{1,6}\s", content):
+            in_list = False
+            in_quote = content.startswith(">")
     for line in text.replace("\r\n", "\n").split("\n"):
         stripped = line.strip()
         if fence_char is None and not stripped:
@@ -639,17 +807,25 @@ def strip_code_blocks(text):
         if fence_char is None:
             expanded = line.expandtabs(4)
             indented = expanded.startswith("    ")
-            marker_start = stripped.startswith(("#", "-", "*", "+", ">"))
-            if indented and (previous_blank or in_indented_code) and not marker_start:
+            marker_start = bool(
+                re.match(r"(?:[#>]|(?:[-+*]|\d{1,9}[.)])(?:\s|$))", stripped)
+            )
+            if (
+                indented
+                and (previous_blank or in_indented_code)
+                and not (marker_start and (in_list or in_quote))
+            ):
                 # An indented code block: a paragraph cannot be interrupted
                 # by one, so only a line following a blank line (or another
-                # indented-code line) starts one. List markers are excluded
-                # so a nested list item is still read as content.
+                # indented-code line) starts one. A marker line inside a
+                # list or block quote is container content, not code; the
+                # same line at top level after a blank line is code.
                 in_indented_code = True
                 previous_blank = False
                 kept.append("")
                 continue
             in_indented_code = False
+            was_blank = previous_blank
         previous_blank = False
         if fence_char is None:
             match = re.match(r"^(`{3,}|~{3,})", stripped)
@@ -659,12 +835,14 @@ def strip_code_blocks(text):
                 # Per CommonMark, a backtick info string cannot contain backticks;
                 # an inline span like ```code``` on one line is not a fence.
                 if candidate_char == "`" and "`" in stripped[candidate_len:]:
+                    note_content(line, was_blank)
                     kept.append(line)
                     continue
                 fence_char = candidate_char
                 fence_len = candidate_len
                 kept.append("")
                 continue
+            note_content(line, was_blank)
             kept.append(line)
         else:
             kept.append("")
@@ -737,17 +915,27 @@ def _heading_text(raw):
     # Strip closing ATX hashes and HTML tags before unescaping entities so
     # escaped forms such as '&lt;T&gt;' are not removed as HTML tags.
     text = re.sub(r"\s+#+\s*$", "", raw.strip())
-    text = re.sub(r"<[^>]+>", "", text)
+    # Autolinks render as their inner text, so unwrap them before tag
+    # stripping can swallow them as markup.
+    text = re.sub(
+        r"<([A-Za-z][A-Za-z0-9+.-]*:[^<>\s]*|[^<>\s@]+@[^<>\s@]+)>", r"\1", text
+    )
+    # Only syntactically valid tags are markup; a stray "< b >" is text.
+    text = re.sub(r"<!--.*?-->|</?[A-Za-z][^>]*>", "", text)
     text = html.unescape(text)
     text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)
     text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
     text = re.sub(r"\[([^\]]*)\]\[[^\]]*\]", r"\1", text)
-    return text
+    # Emphasis delimiters are not rendered text. Underscores inside a word
+    # are literal, so only boundary runs are removed (asterisks and tildes
+    # are removed later by slugify's punctuation class).
+    text = re.sub(r"(?<![^\W_])_+|_+(?![^\W_])", "", text)
+    return text.strip()
 
 
 def slugify(text):
     """Turn heading text into a GitHub-style anchor slug."""
-    text = _heading_text(text).lower()
+    text = _heading_text(text).strip().lower()
     text = unicodedata.normalize("NFC", text)
     text = re.sub(r"[^\w\s-]", "", text, flags=re.UNICODE)
     return re.sub(r"\s", "-", text)
@@ -762,36 +950,50 @@ def headings(path):
     spaces, optional closing sequence) and Setext (`Title` underlined with
     `=` or `-`) headings are recognized.
     """
-    with open(path, encoding="utf-8") as handle:
+    with open(path, encoding="utf-8-sig") as handle:
         text = handle.read()
     anchors = set()
-    counts = {}
+    occurrences = {}
 
     def record(raw_text):
+        # GitHub's slugger resolves collisions against every slug issued so
+        # far: "Usage, Usage, Usage 1" yields usage, usage-1, usage-1-1.
         base = slugify(raw_text)
         if not base:
             return
-        seen = counts.get(base, 0)
-        counts[base] = seen + 1
-        anchors.add(base if seen == 0 else f"{base}-{seen}")
+        slug = base
+        while slug in occurrences:
+            occurrences[base] += 1
+            slug = f"{base}-{occurrences[base]}"
+        occurrences[slug] = 0
+        anchors.add(slug)
 
     lines = strip_code_blocks(text).split("\n")
     index = 0
     while index < len(lines):
         line = lines[index]
-        match = re.match(r"^ {0,3}(?:>[ \t]?)*(#{1,6})\s+(.*)$", line)
+        match = re.match(r"^ {0,3}(?:>[ \t]{0,3})*(#{1,6})\s+(.*)$", line)
         if match:
             record(match.group(2))
             index += 1
             continue
-        # Setext: a text line underlined by '=' (level 1) or '-' (level 2).
+        # Setext: a paragraph underlined by '=' (level 1) or '-' (level 2).
+        # The heading text is the whole paragraph, which can span lines.
         following = lines[index + 1] if index + 1 < len(lines) else ""
         if (
             line.strip()
             and not line.lstrip().startswith(("#", ">", "-", "*", "+", "|"))
             and re.match(r"^ {0,3}(=+|-+)\s*$", following)
         ):
-            record(line)
+            start = index
+            while start > 0:
+                previous = lines[start - 1]
+                if not previous.strip() or previous.lstrip().startswith(
+                    ("#", ">", "-", "*", "+", "|")
+                ):
+                    break
+                start -= 1
+            record(" ".join(part.strip() for part in lines[start : index + 1]))
             index += 2
             continue
         index += 1
@@ -870,6 +1072,11 @@ def repo_files(root, suffixes=None):
                     continue
                 walk(resolved, chain, shown)
                 continue
+            if not os.path.isfile(resolved):
+                # FIFOs, sockets and devices are never opened for validation:
+                # opening one could block forever.
+                rejected.append((relative, "is not a regular file"))
+                continue
             if suffixes is None or name.lower().endswith(
                 tuple(suffix.lower() for suffix in suffixes)
             ):
@@ -928,9 +1135,20 @@ def layout_errors(root, markdown_files):
     errors = []
     readme = markdown_files.get("README.md")
     if readme is None:
+        # On a case-insensitive filesystem the root readme may be spelled
+        # with different case; the layout check should still run against it.
+        readme = next(
+            (
+                path
+                for name, path in markdown_files.items()
+                if name.casefold() == "readme.md"
+            ),
+            None,
+        )
+    if readme is None:
         return errors
     try:
-        with open(readme, encoding="utf-8") as handle:
+        with open(readme, encoding="utf-8-sig") as handle:
             text = handle.read()
     except (OSError, UnicodeDecodeError) as exc:
         return [f"README.md: could not be read for the layout check: {exc}"]
@@ -959,6 +1177,23 @@ def layout_errors(root, markdown_files):
         parts = name.split("/")
         for index in range(1, len(parts)):
             directories.add("/".join(parts[:index]))
+    # File ancestors miss empty directories, which the tree may legitimately
+    # list, so enumerate the real directories with the same exclusions.
+    for dirpath, dirnames, _filenames in os.walk(root):
+        relative_dir = os.path.relpath(dirpath, root).replace(os.sep, "/")
+        if relative_dir == ".":
+            relative_dir = ""
+        kept_names = []
+        for dirname in dirnames:
+            if dirname in EXCLUDED_DIRECTORIES:
+                continue
+            if relative_dir == "schemas" and dirname.startswith(
+                EXCLUDED_DIRECTORY_PREFIXES
+            ):
+                continue
+            kept_names.append(dirname)
+            directories.add(f"{relative_dir}/{dirname}" if relative_dir else dirname)
+        dirnames[:] = kept_names
 
     for name in sorted(files - described):
         errors.append(f"README.md: the layout tree does not list {name}")
@@ -1004,60 +1239,102 @@ def _inline_link_targets(body):
     `docs/file_(1).md`. Escaped brackets do not start a link. Images are
     collected like links so that a reference definition used only by an
     image is checked exactly like one used by a link.
+
+    The scan is a single forward pass keeping a stack of unmatched '['
+    positions, so a ']' matches the same opener a backward balancing scan
+    would find, in linear time. (The backward scan was quadratic: repeated
+    '](' with no '[' before it rescanned the whole prefix every time.)
+    Link text cannot cross a paragraph break, so a blank line clears the
+    stack. Characters inside a consumed target still update the stack, as
+    a backward scan from a later '](' would count them; only their own
+    link candidacy is skipped. A plain target that reaches the end of the
+    text unterminated is not a link and is not collected.
     """
     targets = []
-    search_from = 0
-    while True:
-        bracket = body.find("](", search_from)
-        if bracket == -1:
-            return targets
-        search_from = bracket + 2
-        if _preceded_by_escape(body, bracket):
-            continue
-        # Find the '[' that opens this link, balancing nested brackets.
-        depth = 0
-        opening = None
-        position = bracket - 1
-        while position >= 0:
-            char = body[position]
-            if char == "]" and not _preceded_by_escape(body, position):
-                depth += 1
-            elif char == "[" and not _preceded_by_escape(body, position):
-                if depth == 0:
-                    opening = position
-                    break
-                depth -= 1
-            position -= 1
-        if opening is None or _preceded_by_escape(body, opening):
-            continue
-        index = bracket + 2
-        while index < len(body) and body[index] in " \t\n":
+    stack = []
+    length = len(body)
+    # A plain target ended by whitespace is only a link when a closing
+    # parenthesis still follows (possibly after a title); testing the last
+    # one in the text keeps that check constant-time per link.
+    last_close_paren = body.rfind(")")
+
+    def paragraph_break(position):
+        """True when the newline at position is followed by a blank line."""
+        following = position + 1
+        while following < length and body[following] in " \t\r":
+            following += 1
+        return following < length and body[following] == "\n"
+
+    def feed(position):
+        """Apply one consumed character to the bracket stack."""
+        char = body[position]
+        if char == "\n" and paragraph_break(position):
+            stack.clear()
+        elif char == "[" and not _preceded_by_escape(body, position):
+            stack.append(position)
+        elif char == "]" and not _preceded_by_escape(body, position) and stack:
+            stack.pop()
+
+    index = 0
+    while index < length:
+        char = body[index]
+        if char == "\n" and paragraph_break(index):
+            stack.clear()
             index += 1
-        if index < len(body) and body[index] == "<":
-            closing = body.find(">", index)
-            if closing == -1:
-                continue
-            targets.append(body[index + 1 : closing])
-            search_from = closing + 1
             continue
-        start = index
-        depth = 1
-        while index < len(body):
-            char = body[index]
-            if char == "\\":
+        if char == "[" and not _preceded_by_escape(body, index):
+            stack.append(index)
+            index += 1
+            continue
+        if char != "]" or _preceded_by_escape(body, index):
+            index += 1
+            continue
+        opener = stack.pop() if stack else None
+        if index + 1 >= length or body[index + 1] != "(":
+            index += 1
+            continue
+        if opener is None:
+            index += 2
+            continue
+        target_index = index + 2
+        while target_index < length and body[target_index] in " \t\n":
+            target_index += 1
+        if target_index < length and body[target_index] == "<":
+            closing = body.find(">", target_index)
+            if closing == -1:
                 index += 2
+                continue
+            targets.append(body[target_index + 1 : closing])
+            for position in range(index + 1, closing + 1):
+                feed(position)
+            index = closing + 1
+            continue
+        start = target_index
+        depth = 1
+        cursor = target_index
+        terminated = False
+        while cursor < length:
+            char = body[cursor]
+            if char == "\\":
+                cursor += 2
                 continue
             if char == "(":
                 depth += 1
             elif char == ")":
                 depth -= 1
                 if depth == 0:
+                    terminated = True
                     break
             elif char in " \t\n" and depth == 1:
+                terminated = cursor < last_close_paren
                 break
-            index += 1
-        targets.append(body[start:index])
-        search_from = index + 1
+            cursor += 1
+        if terminated:
+            targets.append(body[start:cursor])
+        for position in range(index + 1, min(cursor + 1, length)):
+            feed(position)
+        index = cursor + 1
+    return targets
 
 
 def extract_link_targets(text):
@@ -1069,10 +1346,18 @@ def extract_link_targets(text):
     """
     body = strip_inline_code(strip_code_blocks(text))
     targets = _inline_link_targets(body)
+    # CommonMark keeps the first definition of a label; later duplicates are
+    # not links and must not be validated as targets.
+    seen_labels = set()
     for match in REFERENCE_LINK_PATTERN.finditer(body):
-        targets.append(match.group(1))
+        label = " ".join(match.group(1).split()).casefold()
+        if label in seen_labels:
+            continue
+        seen_labels.add(label)
+        targets.append(match.group(2))
     for match in HTML_LINK_PATTERN.finditer(body):
-        targets.append(match.group(1) if match.group(1) is not None else match.group(2))
+        raw_target = next(group for group in match.groups() if group is not None)
+        targets.append(html.unescape(raw_target))
     return targets
 
 
@@ -1169,7 +1454,7 @@ def run_checks(root):
         rejected[name] = reason
     for path, name in yaml_files:
         try:
-            with open(path, encoding="utf-8") as handle:
+            with open(path, encoding="utf-8-sig") as handle:
                 text = handle.read()
         except (OSError, UnicodeDecodeError) as exc:
             errors.append(f"{name}: could not be read: {exc}")
@@ -1200,10 +1485,14 @@ def run_checks(root):
             ".github/ISSUE_TEMPLATE: was not listed because the directory is a broken symbolic link"
         )
     elif template_status == PATH_OK and os.path.isdir(template_dir):
-        form_names = sorted(
-            name for name in os.listdir(template_dir)
-            if name.endswith((".yml", ".yaml")) and name != "config.yml"
-        )
+        try:
+            form_names = sorted(
+                name for name in os.listdir(template_dir)
+                if name.lower().endswith((".yml", ".yaml")) and name.lower() != "config.yml"
+            )
+        except OSError as exc:
+            errors.append(f".github/ISSUE_TEMPLATE: could not be listed: {exc}")
+            form_names = []
         template_form_names = {}
         for filename in form_names:
             name = f".github/ISSUE_TEMPLATE/{filename}"
@@ -1279,15 +1568,28 @@ def run_checks(root):
             "a broken symbolic link"
         )
     elif disc_status == PATH_OK and os.path.isdir(disc_dir):
-        discussion_schema = derive_discussion_schema(schemas["issue_form"])
-        disc_names = sorted(
-            name for name in os.listdir(disc_dir)
-            if name.endswith((".yml", ".yaml"))
-        )
+        try:
+            discussion_schema = derive_discussion_schema(schemas["issue_form"])
+        except ValueError as exc:
+            errors.append(
+                ".github/DISCUSSION_TEMPLATE: could not derive the discussion "
+                f"form schema: {exc}"
+            )
+            discussion_schema = None
+        try:
+            disc_names = sorted(
+                name for name in os.listdir(disc_dir)
+                if name.lower().endswith((".yml", ".yaml"))
+            )
+        except OSError as exc:
+            errors.append(f".github/DISCUSSION_TEMPLATE: could not be listed: {exc}")
+            disc_names = []
         for filename in disc_names:
             name = f".github/DISCUSSION_TEMPLATE/{filename}"
             if name not in parsed:
                 errors.append(f"{name}: could not be parsed, so it was not validated")
+                continue
+            if discussion_schema is None:
                 continue
             errors.extend(
                 guarded(
@@ -1318,9 +1620,15 @@ def run_checks(root):
 
     linked = set()
     heading_cache = {}
+    # On a case-insensitive filesystem a link may spell a file's name with
+    # different case; resolve it to the enumerated name for anchor and
+    # orphan purposes instead of reporting the file as unreached.
+    markdown_by_casefold = {}
+    for md_name in markdown_files:
+        markdown_by_casefold.setdefault(md_name.casefold(), md_name)
     for name, path in markdown_files.items():
         try:
-            with open(path, encoding="utf-8") as handle:
+            with open(path, encoding="utf-8-sig") as handle:
                 text = handle.read()
         except (OSError, UnicodeDecodeError) as exc:
             errors.append(f"{name}: could not be read: {exc}")
@@ -1328,6 +1636,15 @@ def run_checks(root):
         for raw_target in extract_link_targets(text):
             relative, anchor, _query = split_link_target(raw_target)
             if relative is None:
+                continue
+            if relative and "\\" in relative:
+                # A backslash is a literal character in a URL path, not a
+                # separator. Some platforms' path joins would treat it as
+                # one and accept a link GitHub cannot resolve.
+                errors.append(
+                    f"{name}: link '{raw_target}' points to '{relative}', "
+                    "which does not exist"
+                )
                 continue
             if relative:
                 target = os.path.normpath(
@@ -1348,20 +1665,29 @@ def run_checks(root):
                     "which does not exist"
                 )
                 continue
+            actual_name = (
+                target
+                if target in markdown_files
+                else markdown_by_casefold.get(target.casefold())
+            )
+            if actual_name is not None:
+                linked.add(actual_name)
             if anchor:
-                if target not in markdown_files:
+                if actual_name is None:
                     errors.append(
                         f"{name}: link '{raw_target}' has an anchor but "
                         f"'{target}' is not a Markdown file"
                     )
                 else:
-                    if target not in heading_cache:
+                    if actual_name not in heading_cache:
                         try:
-                            heading_cache[target] = headings(markdown_files[target])
+                            heading_cache[actual_name] = headings(
+                                markdown_files[actual_name]
+                            )
                         except (OSError, UnicodeDecodeError) as exc:
-                            errors.append(f"{target}: could not be read: {exc}")
-                            heading_cache[target] = set()
-                    if anchor not in heading_cache[target]:
+                            errors.append(f"{actual_name}: could not be read: {exc}")
+                            heading_cache[actual_name] = set()
+                    if anchor not in heading_cache[actual_name]:
                         errors.append(
                             f"{name}: link '{raw_target}' points to an anchor "
                             f"that does not exist in '{target}'"
@@ -1384,7 +1710,7 @@ def main():
     if args in (["-h"], ["--help"]):
         print(usage)
         return 0
-    if len(args) > 1 or (args and args[0].startswith("-")):
+    if len(args) > 1 or (args and (args[0].startswith("-") or not args[0])):
         sys.stderr.write(f"{usage}\n")
         return 2
     root = os.path.abspath(args[0] if args else ROOT)

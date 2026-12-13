@@ -45,6 +45,50 @@ jobs:
         with:
           persist-credentials: false
 
+      # Validate every input before it reaches the action: an image scan
+      # whose reference was never set would otherwise ask Trivy to scan the
+      # image '.' and fail with an opaque error, and a value starting with
+      # '-' would be read as a Trivy flag rather than a target.
+      - name: Validate scan inputs
+        env:
+          SCAN_TYPE: ${{ inputs.scan-type }}
+          SCAN_REF: ${{ inputs.scan-ref }}
+          IMAGE_REF: ${{ inputs.image-ref || inputs.scan-ref }}
+          SEVERITY_INPUT: ${{ inputs.severity }}
+          EXIT_CODE_INPUT: ${{ inputs.exit-code }}
+        run: |
+          set -euo pipefail
+          case "${SCAN_TYPE}" in
+            fs|repo|image) ;;
+            *) echo "::error::scan-type must be fs, repo, or image (got '${SCAN_TYPE}')."; exit 1 ;;
+          esac
+          if [ "${SCAN_TYPE}" != "image" ]; then
+            if [ -z "${SCAN_REF}" ]; then
+              echo "::error::scan-ref must not be empty for scan-type '${SCAN_TYPE}'."
+              exit 1
+            fi
+            case "${SCAN_REF}" in
+              -*) echo "::error::scan-ref must not start with '-'."; exit 1 ;;
+            esac
+          fi
+          if [ "${SCAN_TYPE}" = "image" ]; then
+            if [ -z "${IMAGE_REF}" ] || [ "${IMAGE_REF}" = "." ]; then
+              echo "::error::scan-type is 'image' but no image reference was given. Pass the image-ref input (for example image-ref: 'my-image:latest')."
+              exit 1
+            fi
+            case "${IMAGE_REF}" in
+              -*) echo "::error::image-ref must not start with '-'."; exit 1 ;;
+            esac
+          fi
+          if ! [[ "${SEVERITY_INPUT}" =~ ^(CRITICAL|HIGH|MEDIUM|LOW|UNKNOWN)(,(CRITICAL|HIGH|MEDIUM|LOW|UNKNOWN))*$ ]]; then
+            echo "::error::severity must be a comma-separated list of CRITICAL, HIGH, MEDIUM, LOW, and UNKNOWN values."
+            exit 1
+          fi
+          if ! [[ "${EXIT_CODE_INPUT}" =~ ^[0-9]+$ ]]; then
+            echo "::error::exit-code must be a non-negative integer."
+            exit 1
+          fi
+
       - name: Run Trivy filesystem or repository scan
         if: inputs.scan-type != 'image'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
@@ -54,19 +98,6 @@ jobs:
           format: 'table'
           severity: ${{ inputs.severity }}
           exit-code: ${{ inputs.exit-code }}
-
-      # An image scan whose reference was never set would otherwise ask
-      # Trivy to scan the image '.' and fail with an opaque error.
-      - name: Validate the image reference
-        if: inputs.scan-type == 'image'
-        env:
-          IMAGE_REF: ${{ inputs.image-ref || inputs.scan-ref }}
-        run: |
-          set -euo pipefail
-          if [ -z "${IMAGE_REF}" ] || [ "${IMAGE_REF}" = "." ]; then
-            echo "::error::scan-type is 'image' but no image reference was given. Pass the image-ref input (for example image-ref: 'my-image:latest')."
-            exit 1
-          fi
 
       - name: Run Trivy container image scan
         if: inputs.scan-type == 'image'

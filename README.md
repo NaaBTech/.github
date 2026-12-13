@@ -248,7 +248,7 @@ Three documents in [`drafts/`](drafts) record organization-level reviews and pro
   npx --no-install markdownlint --config .markdownlint.json "**/*.md"
   ```
 
-  The Python dependencies are pinned in `requirements-docs.txt` and the Node dependency tree is pinned in `package-lock.json`, so a local run and the CI run use the same versions. The [pre-commit](.pre-commit-config.yaml) hooks run a smaller subset of these checks (whitespace, YAML/JSON syntax, spelling, `ruff`, and `yamllint`) on each commit after `pre-commit install`; passing hooks is not a substitute for the full local commands above or for CI.
+  The Python dependencies are pinned in `requirements-docs.txt` and the Node dependency tree is pinned in `package-lock.json`, so a local run and the CI run use the same versions. The [pre-commit](.pre-commit-config.yaml) hooks run a smaller subset of these checks (whitespace, YAML/JSON syntax, spelling, `ruff`, and `yamllint`) on each commit after installing the `pre-commit` framework separately (`python -m pip install pre-commit` or `pipx install pre-commit`; it is deliberately not part of `requirements-docs.txt`, because every hook version is pinned by `rev` in `.pre-commit-config.yaml`) and running `pre-commit install`; passing hooks is not a substitute for the full local commands above or for CI.
 
 ---
 
