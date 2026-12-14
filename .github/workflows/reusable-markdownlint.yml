@@ -75,5 +75,9 @@ jobs:
             exit 1
           fi
           read -r -a globs <<< "${LINT_GLOB}"
+          if [ "${#globs[@]}" -eq 0 ]; then
+            echo "::error::glob must not be empty."
+            exit 1
+          fi
           # '--' keeps a glob token from ever being parsed as a CLI option.
           npx "${tool[@]}" "${args[@]}" -- "${globs[@]}"

@@ -347,10 +347,12 @@ def apply_min_length_patch(schema):
 
     form_item = definitions.get("form_item", {})
     branches = form_item.get("allOf", []) if isinstance(form_item, dict) else []
-    patched = 0
+    patched_types = set()
     for branch in branches:
         const = _branch_const(branch)
         if const in ("input", "textarea"):
+            if const in patched_types:
+                raise UpdateError(f"duplicate {const} branch in form_item")
             try:
                 branch["then"]["properties"]["validations"]["$ref"] = (
                     f"#/definitions/{const}_validations"
@@ -359,9 +361,12 @@ def apply_min_length_patch(schema):
                 raise UpdateError(
                     f"the {const} branch has no patchable validations block"
                 ) from exc
-            patched += 1
-    if patched != 2:
-        raise UpdateError(f"expected to patch 2 validations blocks, patched {patched}")
+            patched_types.add(const)
+    if patched_types != {"input", "textarea"}:
+        raise UpdateError(
+            "expected to patch input and textarea validations blocks, "
+            f"patched {sorted(patched_types)}"
+        )
 
     schema[MODIFICATION_KEY] = MODIFICATION_NOTE
     return schema
@@ -636,7 +641,7 @@ def acquire_update_lock(target_dir, trusted_root=None):
             "If no refresh is in progress, remove that file and try again."
         ) from exc
     token = secrets.token_hex(16)
-    with os.fdopen(handle, "w") as stream:
+    with os.fdopen(handle, "w", encoding="utf-8") as stream:
         stream.write(f"pid={os.getpid()}\ntoken={token}\n")
     _LOCK_TOKENS[os.path.normpath(path)] = token
     return path

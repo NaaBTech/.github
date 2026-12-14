@@ -176,6 +176,10 @@ REQUIRED_FILES = {
     ".github/ISSUE_TEMPLATE/feature_request.yml": "issue form: feature request",
     ".github/ISSUE_TEMPLATE/question.yml": "issue form: question",
     ".github/ISSUE_TEMPLATE/config.yml": "issue template chooser",
+    ".github/DISCUSSION_TEMPLATE/general.yml": "discussion form: general",
+    ".github/DISCUSSION_TEMPLATE/ideas.yml": "discussion form: ideas",
+    ".github/DISCUSSION_TEMPLATE/q-a.yml": "discussion form: q&a",
+    ".github/DISCUSSION_TEMPLATE/show-and-tell.yml": "discussion form: show and tell",
     ".github/VULNERABILITY_REPORT.yml": "vulnerability report form",
 }
 
@@ -882,23 +886,34 @@ def _find_closing_backticks(text, start, run_len):
 
 
 def strip_inline_code(text):
-    """Blank out inline code spans so links inside them are not extracted.
+    """Blank out inline code spans and HTML comments so links inside them are not extracted.
 
     A code span opens with an unescaped run of backticks and closes with a
-    run of the exact same length within the same paragraph. Characters inside
-    a span are replaced with spaces (newlines preserved) so line structure --
-    and therefore reference-style link definitions -- stays intact for the
+    run of the exact same length within the same paragraph. An HTML comment
+    runs from ``<!--`` to the next ``-->``. Characters inside either are
+    replaced with spaces (newlines preserved) so line structure -- and
+    therefore reference-style link definitions -- stays intact for the
     patterns that run afterwards.
     """
     result = []
     index = 0
-    while index < len(text):
+    length = len(text)
+    while index < length:
+        if text.startswith("<!--", index) and not _preceded_by_escape(text, index):
+            comment_end = text.find("-->", index + 4)
+            if comment_end != -1:
+                span_end = comment_end + 3
+                result.append(
+                    "".join("\n" if char == "\n" else " " for char in text[index:span_end])
+                )
+                index = span_end
+                continue
         if text[index] != "`" or _preceded_by_escape(text, index):
             result.append(text[index])
             index += 1
             continue
         end = index
-        while end < len(text) and text[end] == "`":
+        while end < length and text[end] == "`":
             end += 1
         span_end = _find_closing_backticks(text, end, end - index)
         if span_end is None:
@@ -1253,10 +1268,9 @@ def _inline_link_targets(body):
     targets = []
     stack = []
     length = len(body)
-    # A plain target ended by whitespace is only a link when a closing
-    # parenthesis still follows (possibly after a title); testing the last
-    # one in the text keeps that check constant-time per link.
-    last_close_paren = body.rfind(")")
+    para_cache_start = -1
+    para_cache_end = -1
+    para_cache_close = -1
 
     def paragraph_break(position):
         """True when the newline at position is followed by a blank line."""
@@ -1264,6 +1278,20 @@ def _inline_link_targets(body):
         while following < length and body[following] in " \t\r":
             following += 1
         return following < length and body[following] == "\n"
+
+    def has_closing_paren_in_paragraph(position):
+        """True when ')' appears from position up to the next blank line."""
+        nonlocal para_cache_start, para_cache_end, para_cache_close
+        if not (para_cache_start <= position < para_cache_end):
+            para_cache_start = position
+            probe = position
+            while probe < length:
+                if body[probe] == "\n" and paragraph_break(probe):
+                    break
+                probe += 1
+            para_cache_end = probe
+            para_cache_close = body.rfind(")", position, para_cache_end)
+        return para_cache_close != -1 and position < para_cache_close
 
     def feed(position):
         """Apply one consumed character to the bracket stack."""
@@ -1301,7 +1329,12 @@ def _inline_link_targets(body):
             target_index += 1
         if target_index < length and body[target_index] == "<":
             closing = body.find(">", target_index)
-            if closing == -1:
+            newline = body.find("\n", target_index)
+            if (
+                closing == -1
+                or (newline != -1 and newline < closing)
+                or not has_closing_paren_in_paragraph(closing)
+            ):
                 index += 2
                 continue
             targets.append(body[target_index + 1 : closing])
@@ -1325,8 +1358,11 @@ def _inline_link_targets(body):
                 if depth == 0:
                     terminated = True
                     break
+            elif char == "\n" and paragraph_break(cursor):
+                terminated = False
+                break
             elif char in " \t\n" and depth == 1:
-                terminated = cursor < last_close_paren
+                terminated = has_closing_paren_in_paragraph(cursor)
                 break
             cursor += 1
         if terminated:
@@ -1634,8 +1670,11 @@ def run_checks(root):
             errors.append(f"{name}: could not be read: {exc}")
             continue
         for raw_target in extract_link_targets(text):
-            relative, anchor, _query = split_link_target(raw_target)
+            relative, anchor, query = split_link_target(raw_target)
             if relative is None:
+                continue
+            if not relative and anchor is None and query is None:
+                errors.append(f"{name}: link '{raw_target}' has an empty target")
                 continue
             if relative and "\\" in relative:
                 # A backslash is a literal character in a URL path, not a

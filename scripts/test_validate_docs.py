@@ -3870,6 +3870,160 @@ def run():
     if 'gh label create "bug" --color "d73a4a"' not in exported:
         failures.append("sync_labels: exported commands lost their quoting shape")
 
+    # HTTPException (such as RemoteDisconnected) must be caught cleanly on both
+    # POST and PATCH, and a 404 on POST must stop after the first request.
+    behavior += 1
+
+    def remote_disconnect_open(*_args, **_kwargs):
+        raise _http_client.RemoteDisconnected("simulated disconnect")
+
+    orig_open = sync_labels._open
+    sync_labels._open = remote_disconnect_open
+    disc_err = _io.StringIO()
+    try:
+        with contextlib.redirect_stderr(disc_err), contextlib.redirect_stdout(_io.StringIO()):
+            disc_exit = sync_labels.sync_api("NaaBTech/test-repo", token="dummy")
+    finally:
+        sync_labels._open = orig_open
+    if disc_exit != 1 or "simulated disconnect" not in disc_err.getvalue():
+        failures.append(
+            f"sync_labels: HTTPException on POST was not handled cleanly: {disc_err.getvalue()!r}"
+        )
+
+    def patch_disconnect_open(request, **_kwargs):
+        if request.get_method() == "POST":
+            body = json.dumps(
+                {"errors": [{"field": "name", "code": "already_exists"}]}
+            ).encode("utf-8")
+            raise _urllib_error.HTTPError(
+                request.full_url, 422, "Unprocessable Entity", {}, _io.BytesIO(body)
+            )
+        raise _http_client.RemoteDisconnected("simulated patch disconnect")
+
+    sync_labels._open = patch_disconnect_open
+    patch_disc_err = _io.StringIO()
+    try:
+        with (
+            contextlib.redirect_stderr(patch_disc_err),
+            contextlib.redirect_stdout(_io.StringIO()),
+        ):
+            patch_disc_exit = sync_labels.sync_api("NaaBTech/test-repo", token="dummy")
+    finally:
+        sync_labels._open = orig_open
+    if patch_disc_exit != 1 or "simulated patch disconnect" not in patch_disc_err.getvalue():
+        failures.append(
+            "sync_labels: HTTPException on PATCH was not handled cleanly: "
+            f"{patch_disc_err.getvalue()!r}"
+        )
+
+    not_found_calls = []
+
+    def not_found_open(request, **_kwargs):
+        not_found_calls.append(request)
+        raise _urllib_error.HTTPError(
+            request.full_url, 404, "Not Found", {}, _io.BytesIO(b'{"message": "Not Found"}')
+        )
+
+    sync_labels._open = not_found_open
+    nf_err = _io.StringIO()
+    try:
+        with contextlib.redirect_stderr(nf_err), contextlib.redirect_stdout(_io.StringIO()):
+            nf_exit = sync_labels.sync_api("NaaBTech/test-repo", token="dummy")
+    finally:
+        sync_labels._open = orig_open
+    if nf_exit != 1 or len(not_found_calls) != 1 or "HTTP 404" not in nf_err.getvalue():
+        failures.append(
+            "sync_labels: a 404 did not abort after one request: "
+            f"exit={nf_exit} calls={len(not_found_calls)} err={nf_err.getvalue()!r}"
+        )
+
+    # Duplicate input branches in apply_min_length_patch must fail instead of
+    # passing the count check while leaving textarea unpatched.
+    behavior += 1
+    dup_branch_schema = {
+        "definitions": {
+            "validations": {"properties": {}},
+            "form_item": {
+                "allOf": [
+                    {
+                        "if": {"properties": {"type": {"const": "input"}}},
+                        "then": {"properties": {"validations": {}}},
+                    },
+                    {
+                        "if": {"properties": {"type": {"const": "input"}}},
+                        "then": {"properties": {"validations": {}}},
+                    },
+                ]
+            },
+        }
+    }
+    try:
+        update_schemas.apply_min_length_patch(dup_branch_schema)
+    except update_schemas.UpdateError:
+        pass
+    else:
+        failures.append("schema refresh: duplicate input branches were accepted")
+
+    # Root-relative links must be rejected, and missing discussion templates
+    # must be reported as required files.
+    behavior += 1
+    temp_root = make_temp_repo(
+        files={
+            "README.md": "# Root\n\n[bad](/CONTRIBUTING.md)\n",
+            "CONTRIBUTING.md": "# Contributing\n",
+        }
+    )
+    try:
+        errors, _warnings = run_checks(temp_root)
+        if not any("/CONTRIBUTING.md" in msg and "outside the repository" in msg for msg in errors):
+            failures.append(f"markdown links: root-relative link was accepted: {errors}")
+        if not any(".github/DISCUSSION_TEMPLATE/general.yml" in msg for msg in errors):
+            failures.append(f"required files: missing discussion template not reported: {errors}")
+    finally:
+        shutil.rmtree(temp_root, ignore_errors=True)
+
+    # HTML comments must not emit links, code spans containing `<!--` must
+    # still protect following links, paragraph breaks must terminate unclosed
+    # inline targets, and empty link targets must be rejected.
+    behavior += 1
+    comment_cases = (
+        ("<!-- [old](OLD.md) -->\n[real](OK.md)\n", ["OK.md"]),
+        ("`<!--` [real](OK.md) `-->`\n", ["OK.md"]),
+        ("<!-- `unclosed --> [real](OK.md)\n", ["OK.md"]),
+        ("[broken](MISSING.md\n\n(aside)\n", []),
+        ("[broken](<MISSING.md\n> quote)\n", []),
+        ("[broken](<MISSING.md>\n\n(aside)\n", []),
+        ("[ok](<my file.md>)\n", ["my file.md"]),
+        ('[ok](OK.md "title (1)")\n', ["OK.md"]),
+    )
+    for text_case, expected_targets in comment_cases:
+        actual = extract_link_targets(text_case)
+        if actual != expected_targets:
+            failures.append(
+                f"markdown scanner: {text_case!r} produced {actual}, expected {expected_targets}"
+            )
+
+    temp_root = make_temp_repo(files={"README.md": "# Root\n\n[empty]() [hash](#)\n"})
+    try:
+        errors, _warnings = run_checks(temp_root)
+        empty_errors = [msg for msg in errors if "has an empty target" in msg]
+        if len(empty_errors) != 2:
+            failures.append(
+                f"markdown links: empty link targets were not rejected: {errors}"
+            )
+    finally:
+        shutil.rmtree(temp_root, ignore_errors=True)
+
+    # A whitespace-only token must be rejected by sync_labels.sync_api.
+    behavior += 1
+    ws_buf = _io.StringIO()
+    with contextlib.redirect_stderr(ws_buf):
+        ws_exit = sync_labels.sync_api("NaaBTech/test-repo", token="   \t\n")
+    if ws_exit != 1 or "personal access token" not in ws_buf.getvalue():
+        failures.append(
+            f"sync_labels: whitespace token was accepted: exit={ws_exit} err={ws_buf.getvalue()!r}"
+        )
+
     checked = negative + positive + behavior
     applicable = checked + skipped
     print(
