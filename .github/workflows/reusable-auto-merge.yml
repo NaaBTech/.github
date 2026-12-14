@@ -343,11 +343,12 @@ jobs:
           # immediately, before any check has run. The default path is the
           # explicit polling merge below, with the head SHA pinned.
           if [ "${allow_auto}" = "true" ] && [ "${ALLOW_NATIVE_AUTO_MERGE}" = "true" ] && [ -z "${REQUIRED_CHECKS}" ]; then
-            if gh pr merge "${PR_NUMBER}" --repo "${REPO}" --auto "${merge_flag}" --delete-branch 2>/tmp/auto_merge.err; then
+            err_file="${RUNNER_TEMP:-/tmp}/auto_merge.err"
+            if gh pr merge "${PR_NUMBER}" --repo "${REPO}" --auto "${merge_flag}" --delete-branch 2>"${err_file}"; then
               echo "Enabled GitHub native auto-merge (${merge_flag}) on PR #${PR_NUMBER}."
               exit 0
             fi
-            auto_err=$(tr '\n' ' ' < /tmp/auto_merge.err 2>/dev/null || true)
+            auto_err=$(tr '\n' ' ' < "${err_file}" 2>/dev/null || true)
             echo "Native auto-merge not queued (${auto_err:-unknown reason}); waiting for CI checks before merging."
           elif [ "${allow_auto}" = "true" ] && [ -n "${REQUIRED_CHECKS}" ]; then
             echo "Required checks are configured; waiting for them explicitly instead of relying on native auto-merge."
@@ -545,7 +546,7 @@ jobs:
                 gh api -X PUT "repos/${REPO}/pulls/${PR_NUMBER}/merge" \
                   -f sha="${HEAD_SHA}" -f merge_method="${merge_method}" >/dev/null
                 echo "Merged PR #${PR_NUMBER} at the vetted head ${HEAD_SHA}."
-                encoded_head_ref=$(printf '%s' "${pr_head_ref}" | jq -sR 'split("/") | map(@uri) | join("/")')
+                encoded_head_ref=$(printf '%s' "${pr_head_ref}" | jq -r -sR 'split("/") | map(@uri) | join("/")')
                 if gh api -X DELETE "repos/${REPO}/git/refs/heads/${encoded_head_ref}" >/dev/null 2>&1; then
                   echo "Deleted head branch ${pr_head_ref}."
                 elif ! gh api "repos/${REPO}/git/ref/heads/${encoded_head_ref}" >/dev/null 2>&1; then

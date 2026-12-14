@@ -192,12 +192,13 @@ def sync_api(repo, token, dry_run=False):
             print(f"  - {label['name']} (#{label['color']}): {label['description']}")
         return 0
 
-    if not token:
+    if not isinstance(token, str) or not token.strip():
         sys.stderr.write(
             "error: a GitHub personal access token (--token or GITHUB_TOKEN) is required "
             "to apply labels.\n"
         )
         return 1
+    token = token.strip()
 
     headers = {
         "Authorization": f"Bearer {token}",
@@ -213,6 +214,7 @@ def sync_api(repo, token, dry_run=False):
         f"{urllib.parse.quote(name, safe='')}/labels"
     )
     fatal_codes = (401, 403, 429)
+    fatal_post_codes = (401, 403, 404, 429)
     success = 0
     for label in STANDARD_LABELS:
         payload = json.dumps(label).encode("utf-8")
@@ -245,7 +247,7 @@ def sync_api(repo, token, dry_run=False):
                     if patch_exc.code in fatal_codes:
                         break
                     continue
-                except (urllib.error.URLError, TimeoutError) as patch_exc:
+                except (urllib.error.URLError, OSError, http.client.HTTPException) as patch_exc:
                     sys.stderr.write(f"failed to update {label['name']}: {patch_exc}\n")
                     continue
                 if patch_status == 200:
@@ -257,10 +259,10 @@ def sync_api(repo, token, dry_run=False):
                     )
                 continue
             sys.stderr.write(f"failed to create {label['name']}: {detail}\n")
-            if exc.code in fatal_codes:
+            if exc.code in fatal_post_codes:
                 sys.stderr.write("stopping: the error above affects every remaining label\n")
                 break
-        except (urllib.error.URLError, TimeoutError) as exc:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
             sys.stderr.write(f"failed to create {label['name']}: {exc}\n")
         else:
             if status in (200, 201):
