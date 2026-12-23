@@ -140,7 +140,7 @@ jobs:
             local state=""
             while [ "${attempt}" -lt 3 ]; do
               if state=$(gh pr view "${PR_NUMBER}" --repo "${REPO}" --json autoMergeRequest \
-                --jq '.autoMergeRequest' 2>/dev/null); then
+                --jq '.autoMergeRequest | tostring' 2>/dev/null); then
                 printf '%s\n' "${state}"
                 return 0
               fi
@@ -295,7 +295,7 @@ jobs:
             echo "disable-auto reported an error; verifying the queue state directly."
           fi
           queued="$(gh pr view "${PR_NUMBER}" --repo "${REPO}" --json autoMergeRequest \
-            --jq '.autoMergeRequest' 2>/dev/null || echo "query-failed")"
+            --jq '.autoMergeRequest | tostring' 2>/dev/null || echo "query-failed")"
           if [ "${queued}" != "null" ]; then
             echo "::error::Native auto-merge is still queued on PR #${PR_NUMBER} after the disable attempt (state: ${queued}); failing closed instead of continuing."
             exit 1
