@@ -44,9 +44,11 @@ categories:
   # labeled category above matched, so unlabelled merges still appear in
   # the draft release notes instead of vanishing from them.
   - title: '📦 Other changes'
-# v7 template variables are $TITLE/$NUMBER/$AUTHORS; the pre-v7 $CHANGE_*
-# names are not substituted and would render literally in release notes.
-change-template: '- $TITLE (#$NUMBER) $AUTHORS'
+# No change-template: the v7 variables ($TITLE/$NUMBER/$AUTHORS) are a
+# hard error under Release Drafter v8, whose names are $CHANGE_TITLE,
+# $CHANGE_REFERENCE, and $CHANGE_AUTHORS. Omitting the template uses the
+# built-in default, which both majors render correctly, so the v8 pin
+# bump will not need a simultaneous config migration.
 change-title-escapes: '\<*_&'
 template: |
   ## What's Changed

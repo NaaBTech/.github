@@ -6,6 +6,25 @@ version: 2
 # Updates are held back for seven days after release so that a compromised
 # or mistagged release is not auto-merged within hours of appearing; the
 # reusable auto-merge workflow only merges patch/minor updates.
+#
+# No 'labels:' are set, so Dependabot applies its own 'dependencies' label
+# and auto-creates ecosystem labels ('github_actions', 'npm', 'python')
+# that are not part of the standard label set. Because the standard set
+# defines them, Dependabot also applies the semver labels
+# 'major'/'minor'/'patch' -- in addition to any custom 'labels:', so
+# setting 'labels: [dependencies]' would NOT switch that off while those
+# labels exist. The semver labels feed the release drafter's version
+# resolver, so a minor dependency update can make the next release a
+# minor bump. That interaction is accepted for now; separating it needs
+# renaming the resolver labels (see the review decision items).
+#
+# Dependabot does not see every pin in this repository. Bump these by
+# hand, together: the gitleaks and actionlint binary versions and
+# checksums (validate-docs.yml, reusable-gitleaks.yml,
+# reusable-actionlint.yml), the Trivy version (reusable-trivy.yml), the
+# markdownlint-cli fallback (reusable-markdownlint.yml, mirroring
+# package.json), and the pre-commit revs (.pre-commit-config.yaml,
+# mirroring requirements-docs.txt for codespell/ruff/yamllint).
 updates:
   - package-ecosystem: github-actions
     directory: "/"
@@ -20,6 +39,12 @@ updates:
       codeql-actions:
         patterns:
           - "github/codeql-action*"
+    # trivy-action is the only 0.x action pin, so its minor releases may
+    # break; those arrive by manual bump instead of auto-merge. Patch
+    # updates still flow.
+    ignore:
+      - dependency-name: "aquasecurity/trivy-action"
+        update-types: ["version-update:semver-minor"]
   - package-ecosystem: npm
     directory: "/"
     schedule:

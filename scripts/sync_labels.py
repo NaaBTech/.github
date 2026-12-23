@@ -12,7 +12,9 @@ equivalent GitHub CLI (gh) commands instead of calling the API.
 Usage:
     python scripts/sync_labels.py --dry-run
     GITHUB_TOKEN=<token> python scripts/sync_labels.py --repo NaaBTech/<repository>
-    python scripts/sync_labels.py --repo NaaBTech/<repository> --token <token>
+    GITHUB_TOKEN=... python scripts/sync_labels.py --repo NaaBTech/<repository>
+    (pass the token through the environment, never on the command line,
+    where it would be visible in process listings and shell history)
     python scripts/sync_labels.py --export-gh
 """
 
@@ -44,7 +46,11 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_API_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+# ProxyHandler({}) disables proxy environment variables: a stray
+# HTTPS_PROXY must not reroute requests carrying the bearer token.
+_API_OPENER = urllib.request.build_opener(
+    _NoRedirectHandler(), urllib.request.ProxyHandler({})
+)
 
 
 def _open(request, timeout=30):
@@ -130,23 +136,53 @@ def is_valid_repo(repo):
     return REPO_NAME_PATTERN.fullmatch(name) is not None
 
 
-def _error_detail(exc):
+def _read_error_body(exc):
+    """Read up to 64 KiB of an HTTP error body without raising."""
+    try:
+        return exc.read(65536)
+    except (AttributeError, OSError, ValueError, http.client.HTTPException):
+        return b""
+
+
+def _body_reports_already_exists(body):
+    """True when an API error body carries the already_exists code."""
+    try:
+        parsed = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return b"already_exists" in body.lower()
+    if isinstance(parsed, dict):
+        errors = parsed.get("errors")
+        if not isinstance(errors, list):
+            return False
+        return any(
+            isinstance(item, dict) and item.get("code") == "already_exists"
+            for item in errors
+        )
+    return False
+
+
+def _format_error_detail(exc, body):
     """One-line, token-free description of an HTTP error for stderr."""
     parts = [f"HTTP {exc.code} {exc.reason}".strip()]
-    try:
-        body = exc.read()
-    except (AttributeError, OSError, ValueError, http.client.HTTPException):
-        body = b""
     if body:
         text = " ".join(body.decode("utf-8", errors="replace").split())
         if text:
             parts.append(text[:300])
+            # Preserve the structured already_exists signal even when a
+            # long error body pushes it past the display limit.
+            if _body_reports_already_exists(body):
+                parts.append("already_exists")
     headers = getattr(exc, "headers", None) or {}
     for header in ("Retry-After", "X-RateLimit-Remaining", "X-RateLimit-Reset"):
         value = headers.get(header) if hasattr(headers, "get") else None
         if value:
             parts.append(f"{header}: {value}")
     return "; ".join(parts)
+
+
+def _error_detail(exc):
+    """One-line, token-free description of an HTTP error for stderr."""
+    return _format_error_detail(exc, _read_error_body(exc))
 
 
 def _double_quote(value):
@@ -200,6 +236,16 @@ def sync_api(repo, token, dry_run=False):
         return 1
     token = token.strip()
 
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+", token):
+        # Never echo the value: a malformed token (for example one with
+        # an embedded newline from a copied secret) would otherwise end
+        # up in a traceback or log line.
+        sys.stderr.write(
+            "error: the supplied token contains characters a GitHub token "
+            "cannot contain; check for stray whitespace or a truncated copy.\n"
+        )
+        return 1
+
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
@@ -223,8 +269,9 @@ def sync_api(repo, token, dry_run=False):
             with _open(req, timeout=30) as resp:
                 status = resp.status
         except urllib.error.HTTPError as exc:
-            detail = _error_detail(exc)
-            if exc.code == 422 and "already_exists" in detail.lower():
+            error_body = _read_error_body(exc)
+            detail = _format_error_detail(exc, error_body)
+            if exc.code == 422 and _body_reports_already_exists(error_body):
                 # The label already exists; update it via PATCH. The update
                 # endpoint takes new_name/color/description, not name.
                 patch_payload = json.dumps(

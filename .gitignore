@@ -21,22 +21,31 @@ schemas/.naabtech-backups/
 schemas/.naabtech-update.lock
 schemas/.staging-*/
 
-# Environment files and local credentials. In consuming repositories a
-# committed .env may hold shared safe defaults and .env.example is the
-# template for it; neither file exists in this repository. Everything below
-# carries local values and is never committed.
-.env.local
-.env.local.php
-.env.*.local
-.env.dev
-.env.prod
-.env.production
-.env.staging
+# Environment files and local credentials. This file governs only this
+# repository (.gitignore is not an organization default and does not
+# inherit), and no .env file is committed here, so every variant is
+# ignored -- including a plain .env, which is where real values would
+# land. The one exception is a future .env.example template, which by
+# convention holds no real values.
+.env
+.env.*
+!.env.example
+.envrc
+.npmrc
+.pypirc
 # Private keys and local credential files.
 *.pem
 *.key
 *.p12
 *.pfx
+*.ppk
 id_rsa
 id_ed25519
+id_ecdsa
+id_dsa
+*.keystore
+*.jks
+credentials.json
+*.tfstate
+*.tfstate.*
 .secrets/

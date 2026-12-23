@@ -8,6 +8,8 @@ ignore: |
   .venv/
   venv/
   .git/
+  schemas/.naabtech-backups/
+  schemas/.staging-*/
 
 rules:
   # Long lines are expected in issue form descriptions and Markdown tables.

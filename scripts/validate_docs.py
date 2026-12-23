@@ -19,6 +19,7 @@ Usage:
 Exit code is 0 when no errors were found, 1 otherwise.
 """
 
+import hashlib
 import html
 import json
 import os
@@ -141,6 +142,110 @@ def load_schema(root, relative):
     except Exception as exc:  # noqa: BLE001
         raise SystemExit(f"{relative} is not a valid JSON Schema: {exc}") from exc
     return schema
+
+
+def provenance_errors(root):
+    """Verify the vendored files against schemas/PROVENANCE.json.
+
+    The provenance record is only an integrity guarantee if something
+    checks it: a schema edited without a refresh (or a refresh whose
+    provenance was not committed with it) must fail validation, not pass
+    silently until someone re-runs the manual snippet in schemas/README.md.
+    A missing record is reported by the required-files check, so this
+    check only runs when the record exists.
+    """
+    status, resolved = resolve_repository_path(root, "schemas/PROVENANCE.json")
+    if status == PATH_MISSING:
+        return []
+    if status != PATH_OK or not os.path.isfile(resolved):
+        return [f"schemas/PROVENANCE.json: cannot be used: it is {status}"]
+    def reject_duplicate_keys(pairs):
+        mapping = {}
+        for key, value in pairs:
+            if key in mapping:
+                raise ValueError(f"duplicate key {key!r}")
+            mapping[key] = value
+        return mapping
+
+    try:
+        with open(resolved, encoding="utf-8-sig") as handle:
+            provenance = json.load(handle, object_pairs_hook=reject_duplicate_keys)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError,
+            ValueError) as exc:
+        return [f"schemas/PROVENANCE.json: could not be read as JSON: {exc}"]
+    if not isinstance(provenance, dict):
+        return ["schemas/PROVENANCE.json: the document must be a mapping"]
+    # The expected entry sets are fixed: deleting an entry must not
+    # silently exempt a vendored file from its hash check.
+    expected = {
+        "schemas": {
+            "github-issue-forms.json",
+            "github-issue-config.json",
+            "github-vulnerability-report-form.json",
+        },
+        "third_party": {
+            "third-party/LICENSE-Apache-2.0.txt",
+            "third-party/NOTICE-SchemaStore.txt",
+        },
+    }
+    errors = []
+    for section in ("schemas", "third_party"):
+        entries = provenance.get(section)
+        if not isinstance(entries, dict) or not entries:
+            errors.append(
+                f"schemas/PROVENANCE.json: '{section}' must be a non-empty mapping"
+            )
+            continue
+        for missing in sorted(expected[section] - set(entries)):
+            errors.append(
+                f"schemas/PROVENANCE.json: '{section}' does not record "
+                f"{missing}; every vendored file must be recorded"
+            )
+        for extra in sorted(set(entries) - expected[section]):
+            errors.append(
+                f"schemas/PROVENANCE.json: '{section}' records unexpected "
+                f"entry {extra!r}"
+            )
+        for name, meta in sorted(entries.items()):
+            relative = f"schemas/{name}"
+            if not re.fullmatch(r"(third-party/)?[A-Za-z0-9._-]+", name) or ".." in name:
+                errors.append(
+                    f"schemas/PROVENANCE.json: {section}/{name} is not a "
+                    "plain vendored filename"
+                )
+                continue
+            if not isinstance(meta, dict) or not isinstance(
+                meta.get("vendored_sha256"), str
+            ) or not re.fullmatch(r"[0-9a-f]{64}", meta["vendored_sha256"]):
+                errors.append(
+                    f"schemas/PROVENANCE.json: {section}/{name} has no "
+                    "vendored_sha256 to verify against"
+                )
+                continue
+            file_status, file_resolved = resolve_repository_path(root, relative)
+            if file_status != PATH_OK or not os.path.isfile(file_resolved):
+                errors.append(
+                    f"{relative}: recorded in schemas/PROVENANCE.json but "
+                    f"the file is {file_status}"
+                )
+                continue
+            try:
+                hasher = hashlib.sha256()
+                with open(file_resolved, "rb") as handle:
+                    for chunk in iter(lambda: handle.read(65536), b""):
+                        hasher.update(chunk)
+                digest = hasher.hexdigest()
+            except OSError as exc:
+                errors.append(f"{relative}: could not be read: {exc}")
+                continue
+            if digest != meta["vendored_sha256"]:
+                errors.append(
+                    f"{relative}: SHA-256 {digest} does not match the "
+                    f"vendored_sha256 {meta['vendored_sha256']} recorded in "
+                    "schemas/PROVENANCE.json; refresh the schemas with "
+                    "scripts/update_schemas.py or revert the edit"
+                )
+    return errors
 
 
 def load_schemas(root):
@@ -305,7 +410,10 @@ def _construct_unique_mapping(loader, node, deep=False):
         in_explicit_section = index >= merged_count
         try:
             hash(key)
-            duplicate = in_explicit_section and key in seen_explicit
+            # (type, value): YAML 'true:' and '1:' are distinct keys even
+            # though Python considers True == 1.
+            seen_key = (type(key), key)
+            duplicate = in_explicit_section and seen_key in seen_explicit
         except TypeError as exc:
             # An unhashable key cannot be stored in a mapping. PyYAML raises a
             # bare TypeError for this; it is turned into a normal YAML error
@@ -324,7 +432,7 @@ def _construct_unique_mapping(loader, node, deep=False):
                 key_node.start_mark,
             )
         if in_explicit_section:
-            seen_explicit.add(key)
+            seen_explicit.add(seen_key)
         mapping[key] = loader.construct_object(value_node, deep=deep)
     return mapping
 
@@ -582,7 +690,7 @@ def form_rule_errors(name, data, expected_labels=None):
                     errors.append(f"{where}: option labels are not unique")
                 for text, was_string in entries:
                     lowered = text.strip().lower()
-                    if lowered == "none":
+                    if lowered == "none" and item_type == "dropdown":
                         errors.append(f"{where}: options must not include the reserved word 'none'")
                     if not was_string and lowered in BOOLEAN_LIKE:
                         errors.append(
@@ -983,32 +1091,48 @@ def headings(path):
         occurrences[slug] = 0
         anchors.add(slug)
 
-    lines = strip_code_blocks(text).split("\n")
+    cleaned = strip_code_blocks(text)
+    # Explicit HTML anchors are link targets on GitHub too; ignore
+    # examples inside code blocks, inline code spans, and HTML comments.
+    for match in re.finditer(
+        r"<[A-Za-z][^>]*\s(?:id|name)\s*=\s*(?:\"([^\"]+)\"|'([^']+)')",
+        strip_inline_code(cleaned),
+        flags=re.IGNORECASE,
+    ):
+        anchors.add(match.group(1) or match.group(2))
+
+    lines = cleaned.split("\n")
     index = 0
+    # Start of the current paragraph, tracked in one pass. Re-scanning
+    # backwards from every Setext underline is quadratic on a file with
+    # many headings, which a small pull request could use to hang CI.
+    paragraph_start = None
     while index < len(lines):
         line = lines[index]
         match = re.match(r"^ {0,3}(?:>[ \t]{0,3})*(#{1,6})\s+(.*)$", line)
         if match:
             record(match.group(2))
+            paragraph_start = None
             index += 1
             continue
+        if not line.strip() or line.lstrip().startswith(
+            ("#", ">", "-", "*", "+", "|")
+        ):
+            paragraph_start = None
+            index += 1
+            continue
+        if paragraph_start is None:
+            paragraph_start = index
         # Setext: a paragraph underlined by '=' (level 1) or '-' (level 2).
         # The heading text is the whole paragraph, which can span lines.
         following = lines[index + 1] if index + 1 < len(lines) else ""
-        if (
-            line.strip()
-            and not line.lstrip().startswith(("#", ">", "-", "*", "+", "|"))
-            and re.match(r"^ {0,3}(=+|-+)\s*$", following)
-        ):
-            start = index
-            while start > 0:
-                previous = lines[start - 1]
-                if not previous.strip() or previous.lstrip().startswith(
-                    ("#", ">", "-", "*", "+", "|")
-                ):
-                    break
-                start -= 1
-            record(" ".join(part.strip() for part in lines[start : index + 1]))
+        if re.match(r"^ {0,3}(=+|-+)\s*$", following):
+            record(
+                " ".join(
+                    part.strip() for part in lines[paragraph_start : index + 1]
+                )
+            )
+            paragraph_start = None
             index += 2
             continue
         index += 1
@@ -1141,6 +1265,29 @@ def parse_layout_tree(text):
     return paths
 
 
+def _text_fence_blocks(text):
+    """Yield the contents of ```text / ~~~text fenced blocks, line by line.
+
+    A DOTALL regex over the whole README is quadratic when many fences
+    are unclosed; a state machine is linear.
+    """
+    fence = None
+    block = []
+    for line in text.split("\n"):
+        if fence is None:
+            match = re.match(r"^[ \t]*(```+|~~~+)[ \t]*text[ \t]*$", line)
+            if match:
+                fence = match.group(1)
+                block = []
+            continue
+        if re.match(r"^[ \t]*" + re.escape(fence) + r"[ \t]*$", line):
+            yield "\n".join(block)
+            fence = None
+            block = []
+        else:
+            block.append(line)
+
+
 def layout_errors(root, markdown_files):
     """Check the layout tree in the repository README against the real layout.
 
@@ -1168,12 +1315,7 @@ def layout_errors(root, markdown_files):
     except (OSError, UnicodeDecodeError) as exc:
         return [f"README.md: could not be read for the layout check: {exc}"]
     described = set()
-    fence_pattern = re.compile(
-        r"^[ \t]*(```+|~~~+)[ \t]*text[ \t]*\n(.*?)^[ \t]*\1[ \t]*$",
-        re.MULTILINE | re.DOTALL,
-    )
-    for match in fence_pattern.finditer(text):
-        block = match.group(2)
+    for block in _text_fence_blocks(text):
         if "\u251c\u2500\u2500 " not in block and "\u2514\u2500\u2500 " not in block:
             continue
         described |= parse_layout_tree(block)
@@ -1483,6 +1625,8 @@ def run_checks(root):
             else:
                 errors.append(f"required tooling file: {name} ({purpose}) {reason}")
 
+    errors.extend(provenance_errors(root))
+
     parsed = {}
     rejected = {}
     yaml_files, yaml_rejected = repo_files(root, (".yml", ".yaml"))
@@ -1674,6 +1818,8 @@ def run_checks(root):
             if relative is None:
                 continue
             if not relative and anchor is None and query is None:
+                if raw_target.strip() == "#":
+                    continue
                 errors.append(f"{name}: link '{raw_target}' has an empty target")
                 continue
             if relative and "\\" in relative:
@@ -1732,9 +1878,9 @@ def run_checks(root):
                             f"that does not exist in '{target}'"
                         )
 
-    # Markdown that nothing links to is hard to find. The organization profile
-    # README is linked from the repository root, so only documents below the
-    # root are reported.
+    # Markdown that nothing links to is hard to find. The root README is
+    # the entry point and is exempt; every other unlinked document,
+    # root-level or below, is reported.
     for name in sorted(markdown_files):
         if name == "README.md" or name in linked:
             continue
