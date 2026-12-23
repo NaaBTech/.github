@@ -18,21 +18,33 @@ on:
         default: 1200
       required-checks:
         description: >-
-          Optional comma-separated check-run names that must each be present with a
+          Comma-separated check-run names that must each be present with a
           'success' conclusion before merging (a skipped or never-created check does
           not count). When set, the explicit polling path is always used instead of
-          GitHub native auto-merge. Recommended to set explicitly: without it,
-          skipped and neutral checks do not block merging.
+          GitHub native auto-merge. Leaving it empty fails closed -- the merge job
+          refuses to merge -- unless allow-no-required-checks is explicitly set:
+          without named required checks, one fast trivial check could satisfy the
+          generic gate before the real checks are even created.
         required: false
         type: string
         default: ''
+      allow-no-required-checks:
+        description: >-
+          Explicit opt-in to merging without named required-checks. Off by
+          default. With this on and required-checks empty, the generic gate
+          merges once every check run that exists has completed without
+          failing and at least one succeeded; skipped and neutral checks do
+          not block, and a check that was never created cannot block either.
+        required: false
+        type: boolean
+        default: false
       allow-native-auto-merge:
         description: >-
           Whether GitHub native auto-merge may be queued instead of the explicit
-          polling merge below. Off by default. Warning: with this on, an empty
-          required-checks value, and no required status checks in branch
-          protection, GitHub merges as soon as the queue is enabled, without
-          waiting for any check to run.
+          polling merge below. Off by default, and only reachable with
+          allow-no-required-checks also on. Warning: with both on and no
+          required status checks in branch protection, GitHub merges as soon
+          as the queue is enabled, without waiting for any check to run.
         required: false
         type: boolean
         default: false
@@ -54,6 +66,22 @@ permissions:
   contents: read
 
 jobs:
+  # Called from the wrong event, every job below skips green and nothing
+  # merges or revokes -- a silent no-op a caller can mistake for working
+  # auto-merge. Fail loudly instead.
+  refuse-wrong-event:
+    name: Refuse non-pull_request_target callers
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    if: github.event_name != 'pull_request_target'
+    steps:
+      - name: Fail with the trigger contract
+        run: |
+          echo "::error::Call reusable-auto-merge.yml from pull_request_target, not from ${GITHUB_EVENT_NAME:-this event}; from any other event it would silently do nothing."
+          exit 1
+
   # A queued GitHub native auto-merge request survives new pushes, actor
   # changes, and this workflow's own eligibility gates, and then merges
   # under branch-protection rules alone. This job runs first and revokes
@@ -104,6 +132,7 @@ jobs:
           ALLOWED_BASE_BRANCH: ${{ inputs.allowed-base-branch }}
           REQUIRED_CHECKS: ${{ inputs.required-checks }}
           ALLOW_NATIVE: ${{ inputs.allow-native-auto-merge }}
+          ALLOW_NO_REQUIRED: ${{ inputs.allow-no-required-checks }}
         run: |
           set -euo pipefail
           queue_state() {
@@ -111,7 +140,7 @@ jobs:
             local state=""
             while [ "${attempt}" -lt 3 ]; do
               if state=$(gh pr view "${PR_NUMBER}" --repo "${REPO}" --json autoMergeRequest \
-                --jq '.autoMergeRequest' 2>/dev/null); then
+                --jq '.autoMergeRequest | tostring' 2>/dev/null); then
                 printf '%s\n' "${state}"
                 return 0
               fi
@@ -160,7 +189,7 @@ jobs:
               eligible=false
             fi
           fi
-          if [ "${eligible}" = "true" ] && [ "${ALLOW_NATIVE}" = "true" ] && [ -z "${REQUIRED_CHECKS}" ]; then
+          if [ "${eligible}" = "true" ] && [ "${ALLOW_NATIVE}" = "true" ] && [ -z "${REQUIRED_CHECKS}" ] && [ "${ALLOW_NO_REQUIRED}" = "true" ]; then
             echo "Native auto-merge stays queued on PR #${PR_NUMBER}: this run is eligible to queue it."
             exit 0
           fi
@@ -218,8 +247,22 @@ jobs:
         env:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           UPDATE_TYPE: ${{ steps.dependabot.outputs.update-type }}
+          REQUIRED_CHECKS: ${{ inputs.required-checks }}
+          ALLOW_NO_REQUIRED: ${{ inputs.allow-no-required-checks }}
         run: |
           set -euo pipefail
+          # Fail closed on a caller that named no required checks and did
+          # not explicitly opt out: the generic gate alone can merge on
+          # the first trivial success, before the real checks exist.
+          # Normalize first: a whitespace- or comma-only value names no
+          # checks and must fail closed exactly like an empty one,
+          # otherwise a caller typo silently re-enables the fail-open.
+          required_count=$(printf '%s' "${REQUIRED_CHECKS}" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -c . || true)
+          if [ "${required_count}" -eq 0 ] && [ "${ALLOW_NO_REQUIRED}" != "true" ]; then
+            echo "eligible=false" >> "$GITHUB_OUTPUT"
+            echo "::error::required-checks is empty. Name the check runs that must succeed, or set allow-no-required-checks: true to accept the generic gate explicitly."
+            exit 1
+          fi
           if [ "${PR_AUTHOR}" = "dependabot[bot]" ]; then
             case "${UPDATE_TYPE}" in
               version-update:semver-patch|version-update:semver-minor)
@@ -252,7 +295,7 @@ jobs:
             echo "disable-auto reported an error; verifying the queue state directly."
           fi
           queued="$(gh pr view "${PR_NUMBER}" --repo "${REPO}" --json autoMergeRequest \
-            --jq '.autoMergeRequest' 2>/dev/null || echo "query-failed")"
+            --jq '.autoMergeRequest | tostring' 2>/dev/null || echo "query-failed")"
           if [ "${queued}" != "null" ]; then
             echo "::error::Native auto-merge is still queued on PR #${PR_NUMBER} after the disable attempt (state: ${queued}); failing closed instead of continuing."
             exit 1
@@ -269,6 +312,7 @@ jobs:
           ALLOWED_BASE_BRANCH: ${{ inputs.allowed-base-branch }}
           REQUIRED_CHECKS: ${{ inputs.required-checks }}
           ALLOW_NATIVE_AUTO_MERGE: ${{ inputs.allow-native-auto-merge }}
+          ALLOW_NO_REQUIRED: ${{ inputs.allow-no-required-checks }}
           REPO: ${{ github.repository }}
           WAIT_TIMEOUT: ${{ inputs.wait-timeout-seconds }}
         run: |
@@ -325,9 +369,15 @@ jobs:
           # Note: jq's '//' treats false like null, so '(.allow_squash_merge
           # // true)' would be true even when squash is disabled and would
           # make the merge/rebase branches unreachable. Compare explicitly.
+          # Merge commits first: a squash/rebase commit is authored by
+          # the PR author (dependabot[bot]), and workflows triggered by
+          # such a push run with a read-only token, which breaks the
+          # push-to-main CodeQL/Scorecard SARIF uploads. GitHub
+          # recommends the merge-commit strategy for Dependabot
+          # auto-merge for exactly this reason.
           merge_flag=$(printf '%s' "${repo_meta}" | jq -r '
-            if (.allow_squash_merge != false) then "--squash"
-            elif (.allow_merge_commit == true) then "--merge"
+            if (.allow_merge_commit == true) then "--merge"
+            elif (.allow_squash_merge != false) then "--squash"
             elif (.allow_rebase_merge == true) then "--rebase"
             else ""
             end
@@ -336,15 +386,29 @@ jobs:
             echo "Refusing merge: no merge method is enabled on this repository (squash is disabled and neither merge commits nor rebase are allowed)."
             exit 1
           fi
+          if [ "${merge_flag}" != "--merge" ]; then
+            echo "::warning::Merging with ${merge_flag} because merge commits are disabled."
+            echo "The resulting commit is authored by the PR author, so push workflows"
+            echo "that need a write token (CodeQL/Scorecard SARIF upload) may fail with 403."
+          fi
           merge_method="${merge_flag#--}"
 
           # Native auto-merge is queued only on explicit opt-in: without
           # required status checks in branch protection it would merge
           # immediately, before any check has run. The default path is the
           # explicit polling merge below, with the head SHA pinned.
-          if [ "${allow_auto}" = "true" ] && [ "${ALLOW_NATIVE_AUTO_MERGE}" = "true" ] && [ -z "${REQUIRED_CHECKS}" ]; then
+          if [ "${allow_auto}" = "true" ] && [ "${ALLOW_NATIVE_AUTO_MERGE}" = "true" ] && [ -z "${REQUIRED_CHECKS}" ] && [ "${ALLOW_NO_REQUIRED}" = "true" ]; then
             err_file="${RUNNER_TEMP:-/tmp}/auto_merge.err"
-            if gh pr merge "${PR_NUMBER}" --repo "${REPO}" --auto "${merge_flag}" --delete-branch 2>"${err_file}"; then
+            # --match-head-commit pins the queue to the vetted head: if the
+            # head moves after eligibility was verified, GitHub refuses to
+            # queue instead of merging unvetted commits later.
+            # Keep a persistent automation branch, as the polling path
+            # does; --delete-branch would remove it on merge.
+            delete_flag=(--delete-branch)
+            if [ -n "${ALLOWED_AUTOMATION_BRANCH}" ] && [ "${pr_head_ref}" = "${ALLOWED_AUTOMATION_BRANCH}" ]; then
+              delete_flag=()
+            fi
+            if gh pr merge "${PR_NUMBER}" --repo "${REPO}" --auto "${merge_flag}" ${delete_flag[@]+"${delete_flag[@]}"} --match-head-commit "${HEAD_SHA}" 2>"${err_file}"; then
               echo "Enabled GitHub native auto-merge (${merge_flag}) on PR #${PR_NUMBER}."
               exit 0
             fi
@@ -366,8 +430,10 @@ jobs:
           # 10# forces decimal interpretation, so a value like 08 is not
           # later read as an (invalid) octal literal in arithmetic.
           wait_secs=$((10#${wait_secs}))
-          if [ "${wait_secs}" -gt 1380 ]; then
-            wait_secs=1380
+          # The 25-minute job timeout also covers the steps before this
+          # one, so the polling budget is capped well below it.
+          if [ "${wait_secs}" -gt 1320 ]; then
+            wait_secs=1320
           fi
           deadline=$(( $(date +%s) + wait_secs ))
           self_job_name="Auto-merge verified bot PR"
@@ -383,20 +449,30 @@ jobs:
           # from a failed attempt (jq still prints [] for empty input) must
           # never leak into the caller's captured value, where it would
           # turn single-valued counts into multi-line strings.
+          # Only the latest run per (name, app, check suite) counts: a
+          # failed first
+          # attempt that was re-run successfully must not block forever,
+          # and a stale pending duplicate must not either. The self
+          # exclusion is scoped to this workflow's own github-actions
+          # jobs, so a failing check that merely shares a name such as
+          # 'auto-merge' is never hidden from the gate.
           fetch_non_self_runs() {
             local attempt=0
             local result=""
             while [ "${attempt}" -lt 3 ]; do
               if result=$(gh api --paginate "repos/${REPO}/commits/${HEAD_SHA}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null |
                 jq -s -c --arg self "${self_job_name}" --arg revoke "${revoke_job_name}" '
-                  [.[] | select(
-                    .name != $self and
-                    .name != "auto-merge" and
-                    (.name | endswith(" / " + $self) | not) and
-                    .name != $revoke and
-                    .name != "revoke-stale-auto-merge" and
-                    (.name | endswith(" / " + $revoke) | not)
-                  )]
+                  (sort_by([.name, (.app.slug // ""), (.check_suite.id // 0), .id])
+                   | group_by([.name, (.app.slug // ""), (.check_suite.id // 0)])
+                   | map(last)
+                   | map(select(
+                       ((.app.slug // "") != "github-actions") or (
+                         .name != $self and
+                         (.name | endswith(" / " + $self) | not) and
+                         .name != $revoke and
+                         (.name | endswith(" / " + $revoke) | not)
+                       )
+                     )))
                 '); then
                 printf '%s\n' "${result}"
                 return 0
@@ -445,8 +521,11 @@ jobs:
             for required_name in "${required_names[@]}"; do
               required_name=$(printf '%s' "${required_name}" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
               [ -z "${required_name}" ] && continue
+              # The app slug is part of the match: a same-named check run
+              # created by another installed app must not satisfy a
+              # requirement meant for this repository's own workflows.
               if ! printf '%s' "${runs_json}" | jq -e --arg n "${required_name}" \
-                'any(.[]; .name == $n and .status == "completed" and .conclusion == "success")' >/dev/null; then
+                'any(.[]; .name == $n and (.app.slug // "") == "github-actions" and .status == "completed" and .conclusion == "success")' >/dev/null; then
                 return 1
               fi
             done
@@ -546,6 +625,10 @@ jobs:
                 gh api -X PUT "repos/${REPO}/pulls/${PR_NUMBER}/merge" \
                   -f sha="${HEAD_SHA}" -f merge_method="${merge_method}" >/dev/null
                 echo "Merged PR #${PR_NUMBER} at the vetted head ${HEAD_SHA}."
+                if [ -n "${ALLOWED_AUTOMATION_BRANCH}" ] && [ "${pr_head_ref}" = "${ALLOWED_AUTOMATION_BRANCH}" ]; then
+                  echo "Keeping automation branch ${pr_head_ref}: it is the caller's persistent branch, not a Dependabot branch."
+                  exit 0
+                fi
                 encoded_head_ref=$(printf '%s' "${pr_head_ref}" | jq -r -sR 'split("/") | map(@uri) | join("/")')
                 if gh api -X DELETE "repos/${REPO}/git/refs/heads/${encoded_head_ref}" >/dev/null 2>&1; then
                   echo "Deleted head branch ${pr_head_ref}."

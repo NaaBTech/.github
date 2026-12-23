@@ -12,7 +12,7 @@ These guidelines are the **organization-level default**. They apply to any repos
 
 **An individual repository may define additional or stricter requirements.** If a repository has its own `CONTRIBUTING.md`, that file describes the expectations for that specific project and takes precedence over this document wherever the two differ. Repository-level rules typically cover the language, tooling, test commands, review process, and release process that only that project has.
 
-Where a repository is silent on a topic, the guidance below applies.
+GitHub does not merge the two files: a repository with its own `CONTRIBUTING.md` should restate or link any organization guidance it still wants to apply, because contributors to that repository are shown only its file.
 
 ---
 
@@ -90,7 +90,7 @@ security/tighten-request-body-limits
 
 The `security/` prefix is for **ordinary, non-sensitive security work**: tightening input validation, adding a security header, improving authentication logic, reducing an exposed default, or hardening configuration. Such changes are ordinary pull requests and are reviewed and merged like any other.
 
-It is **not** the place to disclose a vulnerability. If you have found an unpatched vulnerability, do not open a public issue, branch, commit, or pull request that describes it. Follow [SECURITY.md](https://github.com/NaaBTech/.github/blob/main/SECURITY.md) and let the fix be coordinated through a private security advisory first. A public security pull request must never disclose an unresolved vulnerability; if one does, it should be converted into a private advisory before it is merged.
+It is **not** the place to disclose a vulnerability. If you have found an unpatched vulnerability, do not open a public issue, branch, commit, or pull request that describes it. Follow [SECURITY.md](https://github.com/NaaBTech/.github/blob/main/SECURITY.md) and let the fix be coordinated through a private security advisory first. A public security pull request must never disclose an unresolved vulnerability; if one does, it should be closed without merging and the fix coordinated through a private security advisory instead; a public pull request cannot be converted into a private advisory.
 
 Keep branches short-lived. Rebase or merge the default branch into your branch before requesting review if it has moved significantly.
 

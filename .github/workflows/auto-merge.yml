@@ -1,14 +1,21 @@
 name: Auto-merge Dependabot PRs
 
-# Only 'opened' and 'synchronize' can satisfy the bot-actor gate in the
-# reusable workflow: a maintainer reopening or undrafting a bot PR is not
-# the bot, so those event types would never merge anything. They are
-# omitted rather than listed as triggers that silently do nothing.
+# The merge job inside the reusable workflow only merges on a bot-actor
+# 'opened'/'synchronize', but the reusable workflow must also be *called*
+# on the events where a maintainer changes the PR (reopen, undraft, draft
+# conversion, base-branch edit): its first job revokes any queued native
+# auto-merge that the current state no longer justifies. Gating the caller
+# on the bot actor, or omitting those types, would leave a stale queue
+# alive to merge under branch-protection rules alone.
 on:
   pull_request_target:
     types:
       - opened
       - synchronize
+      - reopened
+      - ready_for_review
+      - converted_to_draft
+      - edited
 
 permissions:
   contents: read
@@ -19,13 +26,10 @@ concurrency:
 
 jobs:
   auto-merge:
-    if: >-
-      !github.event.pull_request.draft &&
-      github.event.pull_request.user.login == 'dependabot[bot]' &&
-      github.actor == 'dependabot[bot]' &&
-      !github.event.pull_request.head.repo.fork &&
-      github.event.pull_request.head.repo.id == github.event.repository.id &&
-      startsWith(github.event.pull_request.head.ref, 'dependabot/')
+    # No caller-side 'if': the reusable workflow's jobs gate internally on
+    # author, actor, fork, branch and draft state, and its revoke job must
+    # run precisely when those gates fail. A caller gate here would defeat
+    # the revocation.
     permissions:
       contents: write
       pull-requests: write
@@ -36,6 +40,6 @@ jobs:
       # skipped -- before a Dependabot PR merges in this repository. These
       # are the check-run names emitted by validate-docs.yml and codeql.yml
       # (the latter includes the matrix language suffix).
-      required-checks: 'Validate documentation,CodeQL analysis (python)'
+      required-checks: 'Validate documentation,CodeQL analysis (python),CodeQL analysis (actions)'
     secrets:
       AUTO_MERGE_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN }}

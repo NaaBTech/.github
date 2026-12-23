@@ -15,21 +15,48 @@ concurrency:
   group: first-interaction-${{ github.event.pull_request.number || github.event.issue.number }}
   cancel-in-progress: false
 
+# Two jobs, one per event, so each token carries only the write scope its
+# event needs: an issue welcome never holds pull-request write access and
+# vice versa.
 jobs:
-  welcome:
-    name: Welcome first-time contributor
+  welcome-issue:
+    name: Welcome first-time issue author
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.event.sender.type != 'Bot'
+    if: github.event_name == 'issues' && github.event.sender.type != 'Bot'
     permissions:
       contents: read
       issues: write
+    steps:
+      - name: Welcome contributor
+        uses: actions/first-interaction@1c4688942c71f71d4f5502a26ea67c331730fa4d  # v3.1.0
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          issue_message: >-
+            Thank you for opening an issue with NaaB Tech! Our maintainers will review
+            your submission. Please ensure you have reviewed our Code of Conduct.
+          # actions/first-interaction v3.1.0 requires both message inputs
+          # unconditionally, even when only one event triggers this job.
+          pr_message: >-
+            Thank you for your pull request! We appreciate your contribution to NaaB Tech.
+            Please ensure all checks pass and that your contribution follows our
+            Contributing Guidelines.
+
+  welcome-pr:
+    name: Welcome first-time pull request author
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'pull_request_target' && github.event.sender.type != 'Bot'
+    permissions:
+      contents: read
       pull-requests: write
     steps:
       - name: Welcome contributor
         uses: actions/first-interaction@1c4688942c71f71d4f5502a26ea67c331730fa4d  # v3.1.0
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
+          # actions/first-interaction v3.1.0 requires both message inputs
+          # unconditionally, even when only one event triggers this job.
           issue_message: >-
             Thank you for opening an issue with NaaB Tech! Our maintainers will review
             your submission. Please ensure you have reviewed our Code of Conduct.

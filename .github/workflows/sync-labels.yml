@@ -18,12 +18,19 @@ permissions:
   contents: read
 
 concurrency:
-  group: sync-labels-${{ github.ref }}
+  # One global group: repository names are case-insensitive, so a
+  # per-target group would let 'NaaBTech/x' and 'naabtech/x' race the
+  # same target's labels.
+  group: sync-labels
   cancel-in-progress: false
 
 jobs:
   sync:
     name: Sync labels
+    # Main only: dispatching from a branch would run that branch's
+    # scripts/sync_labels.py with the organization token in its
+    # environment. Label-script changes must land on main first.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -51,6 +58,10 @@ jobs:
           # The token this workflow can use is scoped to this organization;
           # refuse any other owner here, before the script is invoked (the
           # script enforces the same rule itself).
+          if [[ ! "${TARGET_REPO}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Target repository must be in owner/name form."
+            exit 1
+          fi
           target_owner=$(printf '%s' "${TARGET_REPO%%/*}" | tr '[:upper:]' '[:lower:]')
           if [ "${target_owner}" != "naabtech" ]; then
             echo "::error::Refusing to sync labels outside the NaaBTech organization: ${TARGET_REPO}"

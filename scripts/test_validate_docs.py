@@ -49,6 +49,7 @@ from validate_docs import (  # noqa: E402
     headings,
     load_schemas,
     parse_yaml_text,
+    provenance_errors,
     repo_files,
     required_file_status,
     resolve_within,
@@ -1261,7 +1262,7 @@ def run():
 
     original_build_opener = update_schemas.urllib.request.build_opener
     original_max = update_schemas.MAX_DOWNLOAD_BYTES
-    update_schemas.urllib.request.build_opener = lambda _handler: _FakeOpener()
+    update_schemas.urllib.request.build_opener = lambda *_handlers: _FakeOpener()
     update_schemas.MAX_DOWNLOAD_BYTES = 8
     try:
         update_schemas.download("https://www.schemastore.org/big.json")
@@ -1296,7 +1297,7 @@ def run():
         def open(self, _request, timeout=60):
             return _TruncatedResponse()
 
-    update_schemas.urllib.request.build_opener = lambda _handler: _TruncatedOpener()
+    update_schemas.urllib.request.build_opener = lambda *_handlers: _TruncatedOpener()
     try:
         update_schemas.download("https://www.schemastore.org/truncated.json")
     except update_schemas.UpdateError:
@@ -1339,13 +1340,13 @@ def run():
     original_deadline = update_schemas.DOWNLOAD_DEADLINE_SECONDS
     try:
         update_schemas.urllib.request.build_opener = (
-            lambda _handler: _ChunkedOpener([b"ab", b"cd", b"ef"])
+            lambda *_handlers: _ChunkedOpener([b"ab", b"cd", b"ef"])
         )
         joined = update_schemas.download("https://www.schemastore.org/chunked.json")
         if joined != b"abcdef":
             failures.append(f"schema refresh: chunked download wrong: {joined!r}")
         update_schemas.urllib.request.build_opener = (
-            lambda _handler: _ChunkedOpener([b"x"] * 100)
+            lambda *_handlers: _ChunkedOpener([b"x"] * 100)
         )
         update_schemas.DOWNLOAD_DEADLINE_SECONDS = -1
         try:
@@ -4006,8 +4007,10 @@ def run():
     temp_root = make_temp_repo(files={"README.md": "# Root\n\n[empty]() [hash](#)\n"})
     try:
         errors, _warnings = run_checks(temp_root)
+        # '()' is an empty target; a bare '#' is GitHub's top-of-page
+        # link and is accepted.
         empty_errors = [msg for msg in errors if "has an empty target" in msg]
-        if len(empty_errors) != 2:
+        if len(empty_errors) != 1:
             failures.append(
                 f"markdown links: empty link targets were not rejected: {errors}"
             )
@@ -4023,6 +4026,191 @@ def run():
         failures.append(
             f"sync_labels: whitespace token was accepted: exit={ws_exit} err={ws_buf.getvalue()!r}"
         )
+
+    # A vendored schema whose bytes no longer match PROVENANCE.json must
+    # fail validation: the provenance record is an integrity check, not
+    # documentation. The matching record must produce no such error.
+    behavior += 1
+    import hashlib as _hashlib
+
+    prov_root = make_temp_repo()
+    try:
+        schema_path = os.path.join(prov_root, "schemas", "github-issue-forms.json")
+        digest = _hashlib.sha256(read_bytes(schema_path)).hexdigest()
+        provenance = {
+            "schemas": {"github-issue-forms.json": {"vendored_sha256": digest}},
+            "third_party": {
+                "third-party/NOTICE-SchemaStore.txt": {"vendored_sha256": "0" * 64}
+            },
+        }
+        os.makedirs(os.path.join(prov_root, "schemas", "third-party"))
+        with open(
+            os.path.join(prov_root, "schemas", "third-party", "NOTICE-SchemaStore.txt"),
+            "w",
+            encoding="utf-8",
+        ) as handle:
+            handle.write("notice\n")
+        with open(
+            os.path.join(prov_root, "schemas", "PROVENANCE.json"), "w", encoding="utf-8"
+        ) as handle:
+            json.dump(provenance, handle)
+        prov_errors, _warnings = run_checks(prov_root)
+        if any("github-issue-forms.json: SHA-256" in msg for msg in prov_errors):
+            failures.append(
+                f"provenance: matching vendored hash was rejected: {prov_errors}"
+            )
+        if not any(
+            "NOTICE-SchemaStore.txt: SHA-256" in msg and "does not match" in msg
+            for msg in prov_errors
+        ):
+            failures.append(
+                f"provenance: mismatched vendored hash was accepted: {prov_errors}"
+            )
+    finally:
+        shutil.rmtree(prov_root, ignore_errors=True)
+
+    # already_exists must survive _error_detail truncation: sync_api
+    # decides create-vs-update on it, and a long 422 body must not turn
+    # an update into a reported create failure.
+    behavior += 1
+    long_body = (
+        b'{"message":"Validation Failed","errors":[{"resource":"Label",'
+        b'"field":"name","code":"custom","message":"'
+        + b"x" * 400
+        + b'"},{"code":"already_exists"}]}'
+    )
+    long_err = _urllib_error.HTTPError(
+        "https://api.github.com/x", 422, "Unprocessable", {}, _io.BytesIO(long_body)
+    )
+    if "already_exists" not in sync_labels._error_detail(long_err).lower():
+        failures.append("sync_labels: already_exists was lost to _error_detail truncation")
+
+    # Download confinement is origin-deep: userinfo and a non-standard
+    # port on an otherwise confined host are refused before any request.
+    behavior += 1
+    for bad_url in (
+        "https://user:pass@www.schemastore.org/schema.json",
+        "https://www.schemastore.org:8443/schema.json",
+    ):
+        try:
+            update_schemas.download(bad_url)
+        except update_schemas.UpdateError:
+            pass
+        else:
+            failures.append(f"schema refresh: unconfined download URL was accepted: {bad_url}")
+
+    # Deleting a provenance entry must not exempt a vendored file from
+    # its hash check, and a name escaping schemas/ must be rejected.
+    behavior += 1
+    prov2_root = make_temp_repo()
+    try:
+        with open(
+            os.path.join(prov2_root, "schemas", "PROVENANCE.json"),
+            "w",
+            encoding="utf-8",
+        ) as handle:
+            json.dump(
+                {
+                    "schemas": {"../secret.txt": {"vendored_sha256": "0" * 64}},
+                    "third_party": {},
+                },
+                handle,
+            )
+        prov2_errors = provenance_errors(prov2_root)
+        if not any("does not record" in msg for msg in prov2_errors):
+            failures.append(
+                f"provenance: deleted entries were accepted: {prov2_errors}"
+            )
+        if not any("unexpected entry" in msg for msg in prov2_errors):
+            failures.append(
+                f"provenance: escaping entry name was accepted: {prov2_errors}"
+            )
+    finally:
+        shutil.rmtree(prov2_root, ignore_errors=True)
+
+    # A malformed token must be refused without echoing it: an embedded
+    # newline otherwise lands the token itself in a traceback/log line.
+    behavior += 1
+    bad_buf = _io.StringIO()
+    with contextlib.redirect_stderr(bad_buf):
+        bad_exit = sync_labels.sync_api(
+            "NaaBTech/test-repo", token="ghp_secretvalue\ninjected"
+        )
+    if bad_exit != 1 or "secretvalue" in bad_buf.getvalue():
+        failures.append(
+            "sync_labels: malformed token was accepted or echoed: "
+            f"exit={bad_exit} err={bad_buf.getvalue()!r}"
+        )
+
+    # already_exists is decided from the structured errors[] code: a
+    # message merely mentioning it is not the code, and a unicode-escaped
+    # code still counts.
+    behavior += 1
+    mention_body = (
+        b'{"message":"Validation Failed","errors":[{"code":"custom",'
+        b'"message":"this already_exists in prose"}]}'
+    )
+    if sync_labels._body_reports_already_exists(mention_body):
+        failures.append("sync_labels: prose mention treated as already_exists code")
+    if sync_labels._body_reports_already_exists(b'{"message":"already_exists"}'):
+        failures.append("sync_labels: JSON message without errors[] treated as already_exists")
+    escaped_body = b'{"errors":[{"code":"\\u0061lready_exists"}]}'
+    if not sync_labels._body_reports_already_exists(escaped_body):
+        failures.append("sync_labels: escaped already_exists code was missed")
+
+    # A 422 response that only mentions already_exists in prose must not
+    # trigger the PATCH fallback in sync_api.
+    behavior += 1
+    prose_methods = []
+
+    def prose_422_open(request, **_kwargs):
+        prose_methods.append(request.get_method())
+        raise _urllib_error.HTTPError(
+            request.full_url,
+            422,
+            "Unprocessable Entity",
+            {},
+            _io.BytesIO(mention_body),
+        )
+
+    orig_open = sync_labels._open
+    sync_labels._open = prose_422_open
+    try:
+        with contextlib.redirect_stderr(_io.StringIO()), contextlib.redirect_stdout(_io.StringIO()):
+            prose_exit = sync_labels.sync_api("NaaBTech/test-repo", token="dummy")
+    finally:
+        sync_labels._open = orig_open
+    if prose_exit != 1 or "PATCH" in prose_methods:
+        failures.append(
+            "sync_labels: prose mention of already_exists triggered PATCH fallback: "
+            f"exit={prose_exit} methods={prose_methods}"
+        )
+
+    # Explicit HTML anchors inside code blocks, inline code spans, or
+    # HTML comments must not become anchors, while real ones must.
+    behavior += 1
+    html_anchor_root = make_temp_repo(
+        files={
+            "doc.md": (
+                '<a id="real-anchor"></a>\n\n'
+                '```html\n<div id="code-block-anchor"></div>\n```\n\n'
+                '`<span id="inline-anchor"></span>`\n\n'
+                '<!-- <a id="comment-anchor"></a> -->\n'
+            )
+        }
+    )
+    try:
+        got_html_anchors = headings(os.path.join(html_anchor_root, "doc.md"))
+        if "real-anchor" not in got_html_anchors:
+            failures.append(f"heading anchors: real HTML anchor missing: {got_html_anchors}")
+        for bogus in ("code-block-anchor", "inline-anchor", "comment-anchor"):
+            if bogus in got_html_anchors:
+                failures.append(
+                    f"heading anchors: non-rendered HTML anchor '{bogus}' leaked: "
+                    f"{got_html_anchors}"
+                )
+    finally:
+        shutil.rmtree(html_anchor_root, ignore_errors=True)
 
     checked = negative + positive + behavior
     applicable = checked + skipped

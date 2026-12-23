@@ -1,18 +1,23 @@
 # Pre-commit configuration for NaaB Tech organization defaults.
+# Revs are pinned to full commit SHAs (version in the comment), like every
+# other pin in this repository; Dependabot does not update them, so bump
+# them by hand together with requirements-docs.txt.
 # See https://pre-commit.com for more information.
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v6.0.0
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # v6.0.0
     hooks:
       - id: trailing-whitespace
         args: [--markdown-linebreak-ext=md]
       - id: end-of-file-fixer
+      # No --unsafe: every YAML file here parses with the safe loader,
+      # and the unsafe loader would execute Python objects embedded in
+      # YAML from an untrusted branch.
       - id: check-yaml
-        args: [--unsafe]
       - id: check-json
 
   - repo: https://github.com/codespell-project/codespell
-    rev: v2.4.3
+    rev: 57b21406f092110c18776e39b0bda50d37c945c8  # v2.4.3
     hooks:
       - id: codespell
         args: [--check-hidden]
@@ -23,13 +28,13 @@ repos:
         exclude: ^(schemas/github-issue-forms\.json|schemas/github-vulnerability-report-form\.json|schemas/github-issue-config\.json|schemas/third-party/|schemas/\.naabtech-backups/.*|schemas/\.staging-[^/]*/.*|package-lock\.json)
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
+    rev: 9026c9127e153371d7a78dfcb0c45ae2046a3d10  # v0.17.6
     hooks:
       - id: ruff-check
         args: [--config, ruff.toml]
 
   - repo: https://github.com/adrienverge/yamllint
-    rev: v1.38.0
+    rev: cba56bcde1fdd01c1deb3f945e69764c291a6530  # v1.38.0
     hooks:
       - id: yamllint
         args: [--strict, -c, .yamllint.yml]

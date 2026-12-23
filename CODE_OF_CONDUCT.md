@@ -72,7 +72,7 @@ Community leaders will follow these Community Impact Guidelines in determining t
 
 ## Attribution
 
-This Code of Conduct is adapted from the [Contributor Covenant](https://www.contributor-covenant.org), version 2.1, available at [https://www.contributor-covenant.org/version/2/1/code_of_conduct.html](https://www.contributor-covenant.org/version/2/1/code_of_conduct.html).
+This Code of Conduct is adapted from the [Contributor Covenant](https://www.contributor-covenant.org), version 2.1, available at [https://www.contributor-covenant.org/version/2/1/code_of_conduct.html](https://www.contributor-covenant.org/version/2/1/code_of_conduct.html). The Contributor Covenant is licensed under the [Creative Commons Attribution 4.0 International License (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/); this file is therefore CC BY 4.0, not Apache-2.0 like the rest of this repository.
 
 Community Impact Guidelines were inspired by [Mozilla's code of conduct enforcement ladder](https://github.com/mozilla/diversity).
 
@@ -94,6 +94,6 @@ This section clarifies how the Covenant is applied by NaaB Tech. It does not mod
 
 **How a report is handled.** Reports are handled as confidentially as is practical. Details are shared only with those who need them to assess or act on the report. That includes maintainers involved in investigating it, and it includes disclosure where the law requires it, or where the report itself identifies a victim or an affected party who needs to be informed. A reporter's identity is not published or disclosed to the subject of a report without consent, unless that consent is given or disclosure is legally required.
 
-**What happens after a report.** Reports are reviewed and investigated, and the outcome depends on the Community Impact Guidelines above. The work is done on a best-effort basis by the organization's owners and maintainers, who are volunteers in that capacity. In the Covenant text above, "promptly" describes the intended standard of care; it is not a guaranteed response time, and NaaB Tech publishes no service-level commitment for conduct reports. The person who made a report is kept informed of the outcome where that is possible. A person who makes a report in good faith is not subject to retaliation, even if the allegation is ultimately not upheld.
+**What happens after a report.** Reports are reviewed and investigated, and the outcome depends on the Community Impact Guidelines above. The work is done on a best-effort basis by the organization's owners and maintainers. In the Covenant text above, "promptly" describes the intended standard of care; it is not a guaranteed response time, and NaaB Tech publishes no service-level commitment for conduct reports. The person who made a report is kept informed of the outcome where that is possible. A person who makes a report in good faith is not subject to retaliation, even if the allegation is ultimately not upheld.
 
 **Where to ask a question about this policy.** Contact the organization owners at [info@naabtech.ir](mailto:info@naabtech.ir) or through [github.com/NaaBTech](https://github.com/NaaBTech).

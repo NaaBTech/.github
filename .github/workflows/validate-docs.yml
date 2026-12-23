@@ -49,14 +49,18 @@ jobs:
           set -euo pipefail
           version="8.30.1"
           archive="gitleaks_${version}_linux_x64.tar.gz"
-          curl --fail --silent --show-error --location --retry 2 --connect-timeout 15 \
+          curl --fail --silent --show-error --location --retry 2 --connect-timeout 15 --max-time 120 \
             "https://github.com/gitleaks/gitleaks/releases/download/v${version}/${archive}" \
             --output "/tmp/${archive}"
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/${archive}" | sha256sum --check --strict
           tar --extract --gzip --file "/tmp/${archive}" --directory /usr/local/bin gitleaks
           gitleaks version
 
-      # The files that are committed are scanned. The values are redacted, so
+      # The files that are committed are scanned. Every scan passes
+      # --ignore-gitleaks-allow, so an inline '# gitleaks:allow' comment in
+      # the tree under review cannot suppress its own finding; false
+      # positives belong in the reviewed .gitleaksignore of the base commit.
+      # The values are redacted, so
       # a finding never puts a credential into the log. On pull request
       # events the configuration and ignore file come from the base commit,
       # never from the tree being gated (see reusable-gitleaks.yml).
@@ -92,7 +96,7 @@ jobs:
             fi
             config_args=(--config "${gitleaks_config}" --gitleaks-ignore-path "${gitleaks_ignore}")
           fi
-          gitleaks detect --source . --no-git --redact --no-banner --verbose "${config_args[@]}"
+          gitleaks detect --ignore-gitleaks-allow --source . --no-git --redact --no-banner --verbose "${config_args[@]}"
 
       # Kept in sync with reusable-gitleaks.yml: if the pull request head
       # commits are not in this checkout (for example a fork PR in a private
@@ -145,7 +149,7 @@ jobs:
             had_local_ignore=true
             mv .gitleaksignore "${RUNNER_TEMP}/tree.gitleaksignore"
           fi
-          gitleaks git --redact --no-banner --config "${gitleaks_config}" --gitleaks-ignore-path "${gitleaks_ignore}" --log-opts "${PR_BASE}..${PR_HEAD}" --verbose
+          gitleaks git --ignore-gitleaks-allow --redact --no-banner --config "${gitleaks_config}" --gitleaks-ignore-path "${gitleaks_ignore}" --log-opts "${PR_BASE}..${PR_HEAD}" --verbose
 
       - name: Scan the commits of a push
         if: github.event_name == 'push'
@@ -188,14 +192,14 @@ jobs:
           if [ "${PUSH_AFTER}" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${PUSH_AFTER}^{commit}" 2>/dev/null; then
             echo "Push target commit is absent (e.g. branch deletion); skipping commit range scan."
           elif [ "${PUSH_BEFORE}" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
-            gitleaks git --redact --no-banner --log-opts "--all" --verbose
+            gitleaks git --ignore-gitleaks-allow --redact --no-banner --log-opts "--all" --verbose
           else
-            gitleaks git --redact --no-banner "${config_args[@]}" --log-opts "${PUSH_BEFORE}..${PUSH_AFTER}" --verbose
+            gitleaks git --ignore-gitleaks-allow --redact --no-banner "${config_args[@]}" --log-opts "${PUSH_BEFORE}..${PUSH_AFTER}" --verbose
           fi
 
       - name: Scan the full reachable history
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: gitleaks git --redact --no-banner --log-opts "--all" --verbose
+        run: gitleaks git --ignore-gitleaks-allow --redact --no-banner --log-opts "--all" --verbose
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -218,7 +222,7 @@ jobs:
           version='1.7.12'
           want='8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8'
           file="$(mktemp -d)/actionlint.tgz"
-          curl -fsSL --retry 2 --connect-timeout 15 -o "$file" \
+          curl -fsSL --retry 2 --connect-timeout 15 --max-time 120 -o "$file" \
             "https://github.com/rhysd/actionlint/releases/download/v${version}/actionlint_${version}_linux_amd64.tar.gz"
           got="$(sha256sum "$file" | cut -d' ' -f1)"
           [ "$got" = "$want" ] || { echo "actionlint checksum mismatch: got $got want $want"; exit 1; }

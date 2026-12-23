@@ -7,7 +7,7 @@ Two separate modes of support:
 - **Community support** — free, best-effort help from the NaaB Tech maintainers and other contributors. There is no response-time commitment.
 - **Business and service inquiries** — questions about working with NaaB Tech, sent through the official channels listed at the end of this document. Any contractual support arrangement is agreed separately and in writing; nothing in this repository constitutes such an arrangement.
 
-This is the organization-level default. A repository may define its own support channels in its `SUPPORT.md` or `README`; where it does, those channels take precedence.
+This is the organization-level default. A repository may define its own `SUPPORT.md`; where it does, that file takes precedence. Support information in a repository README is additional and does not replace the default support link GitHub shows.
 
 ---
 
