@@ -6,11 +6,12 @@
 
 | Content | Origin | License |
 | --- | --- | --- |
-| The organization defaults, the documentation and the workflows | written for NaaB Tech | the repository license |
+| The organization defaults, the documentation and the workflows (except `CODE_OF_CONDUCT.md`, below) | written for NaaB Tech | the repository license |
 | The two vendored JSON Schemas | taken from SchemaStore | Apache-2.0, with the upstream notice |
-| The derived vulnerability-report schema | derived in this repository from the vendored issue-forms schema | the repository license |
+| The derived vulnerability-report schema | derived in this repository from the vendored issue-forms schema | Apache-2.0, as recorded in `schemas/PROVENANCE.json` |
 | The Apache-2.0 license text and the notice | taken from SchemaStore | Apache-2.0 |
 | The validation and refresh scripts | written for NaaB Tech | the repository license |
+| `CODE_OF_CONDUCT.md` | adapted from the Contributor Covenant v2.1 | CC BY 4.0, with the attribution in the file |
 
 The vendored material carries its own license, which is the same one, so there is no conflict to resolve. The upstream notice is reproduced unchanged, as section 4(d) requires, and the provenance record ties every vendored file to its source and its hash.
 

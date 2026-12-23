@@ -3,6 +3,9 @@ name: Secret scanning
 on:
   workflow_call:
 
+# Every scan passes --ignore-gitleaks-allow: an inline '# gitleaks:allow'
+# comment in the tree under review must not suppress its own finding.
+# False positives belong in the reviewed .gitleaksignore of the base commit.
 # The reusable workflow only reads the caller repository.
 # The pinned gitleaks install and the pull-request range handling below are
 # duplicated in validate-docs.yml (this repository's own workflow, which is
@@ -15,6 +18,8 @@ jobs:
     name: Gitleaks scan
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -27,7 +32,7 @@ jobs:
           set -euo pipefail
           version="8.30.1"
           archive="gitleaks_${version}_linux_x64.tar.gz"
-          curl --fail --silent --show-error --location --retry 2 --connect-timeout 15 \
+          curl --fail --silent --show-error --location --retry 2 --connect-timeout 15 --max-time 120 \
             "https://github.com/gitleaks/gitleaks/releases/download/v${version}/${archive}" \
             --output "/tmp/${archive}"
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/${archive}" | sha256sum --check --strict
@@ -71,7 +76,7 @@ jobs:
             fi
             config_args=(--config "${gitleaks_config}" --gitleaks-ignore-path "${gitleaks_ignore}")
           fi
-          gitleaks detect --source . --no-git --redact --no-banner --verbose "${config_args[@]}"
+          gitleaks detect --ignore-gitleaks-allow --source . --no-git --redact --no-banner --verbose "${config_args[@]}"
 
       - name: Scan the commits of a pull request
         if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
@@ -118,7 +123,7 @@ jobs:
             had_local_ignore=true
             mv .gitleaksignore "${RUNNER_TEMP}/tree.gitleaksignore"
           fi
-          gitleaks git --redact --no-banner --config "${gitleaks_config}" --gitleaks-ignore-path "${gitleaks_ignore}" --log-opts "${PR_BASE}..${PR_HEAD}" --verbose
+          gitleaks git --ignore-gitleaks-allow --redact --no-banner --config "${gitleaks_config}" --gitleaks-ignore-path "${gitleaks_ignore}" --log-opts "${PR_BASE}..${PR_HEAD}" --verbose
 
       - name: Scan the commits of a push
         if: github.event_name == 'push'
@@ -161,11 +166,11 @@ jobs:
           if [ "${PUSH_AFTER}" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${PUSH_AFTER}^{commit}" 2>/dev/null; then
             echo "Push target commit is absent (e.g. branch deletion); skipping commit range scan."
           elif [ "${PUSH_BEFORE}" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
-            gitleaks git --redact --no-banner --log-opts "--all" --verbose
+            gitleaks git --ignore-gitleaks-allow --redact --no-banner --log-opts "--all" --verbose
           else
-            gitleaks git --redact --no-banner "${config_args[@]}" --log-opts "${PUSH_BEFORE}..${PUSH_AFTER}" --verbose
+            gitleaks git --ignore-gitleaks-allow --redact --no-banner "${config_args[@]}" --log-opts "${PUSH_BEFORE}..${PUSH_AFTER}" --verbose
           fi
 
       - name: Scan the full reachable history
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: gitleaks git --redact --no-banner --log-opts "--all" --verbose
+        run: gitleaks git --ignore-gitleaks-allow --redact --no-banner --log-opts "--all" --verbose

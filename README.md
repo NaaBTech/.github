@@ -12,7 +12,7 @@ This repository holds the organization-wide resources for the [NaaB Tech](https:
 - **Default community health files** — contribution guidelines, code of conduct, security policy, support guidance, issue forms, and a pull request template that apply across the organization's repositories.
 - The **repository layout** and conventions used for these files, so they stay consistent as the organization grows.
 
-Nothing here is application code. It is documentation and configuration, maintained so that every NaaB Tech repository starts from the same baseline.
+Nothing here is product code. It is documentation, configuration, and the maintenance tooling that validates them, kept so that every NaaB Tech repository starts from the same baseline.
 
 ---
 
@@ -106,7 +106,7 @@ ruff.toml                                  # ruff configuration
 .gitleaks.toml                             # Secret scanning configuration
 .pre-commit-config.yaml                    # pre-commit hook configuration
 .gitattributes                             # Normalizes line endings to LF
-.gitignore                                 # Ignores Python bytecode and node_modules
+.gitignore                                 # Ignores caches, dependencies, env files, and keys
 .markdownlint.json                         # markdownlint configuration
 .markdownlintignore                        # Paths excluded from markdownlint
 .yamllint.yml                              # yamllint configuration
@@ -123,10 +123,12 @@ Not every file in this repository applies to other organization repositories. Th
 | --- | --- | --- |
 | **Organization defaults** | `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `SECURITY.md`, `SUPPORT.md`, `PULL_REQUEST_TEMPLATE.md`, `.github/DISCUSSION_TEMPLATE/`, `.github/ISSUE_TEMPLATE/`, `.github/VULNERABILITY_REPORT.yml` | Every organization repository that does not define its own file of the same type |
 | **Organization profile** | `profile/README.md` | The organization page on GitHub only |
-| **This repository only** | `README.md`, `REPOSITORY_ONBOARDING.md`, `.github/workflows/`, `schemas/`, `scripts/`, and the tool configuration files | The `NaaBTech/.github` repository only |
+| **This repository only** | `README.md`, `REPOSITORY_ONBOARDING.md`, `.github/workflows/`, `.github/dependabot.yml`, `.github/labeler.yml`, `.github/release-drafter.yml`, `schemas/`, `scripts/`, `drafts/`, and the tool configuration files | The `NaaBTech/.github` repository only |
 | **Settings, not files** | Labels, private vulnerability reporting, branch protection, rulesets, code scanning, and Dependabot | Configured in GitHub, per repository or per organization |
 
 `README.md` at the root of this repository is the readme for **this** repository. It is not a community health file and is not inherited by other repositories. `REPOSITORY_ONBOARDING.md` is a maintainer guide for this repository; GitHub has no mechanism for inheriting it.
+
+The same applies to `.github/dependabot.yml`, `.github/labeler.yml`, and `.github/release-drafter.yml`: GitHub reads each of them only in the repository that contains it, so they configure this repository alone. In particular, nothing in this repository runs Release Drafter here — `.github/release-drafter.yml` is the configuration a consuming repository copies into its own `.github/` folder when it calls `reusable-release-drafter.yml` (see [REPOSITORY_ONBOARDING.md](REPOSITORY_ONBOARDING.md)). The `overrides` in `package.json` are exact pins, not ranges, so regenerating the lockfile cannot move `katex` or `minimatch` without a reviewed `package.json` change; note that `katex` is forced past `micromark-extension-math`'s declared `^0.16.0` range, so a `katex` security fix needs the override bumped by hand.
 
 **Workflows are not organization defaults.** GitHub inherits community health files between repositories; it does not inherit workflow files. The `validate-docs.yml` workflow runs only in `NaaBTech/.github`. Shared reusable workflows (`reusable-actionlint.yml`, `reusable-auto-merge.yml`, `reusable-gitleaks.yml`, `reusable-markdownlint.yml`, `reusable-trivy.yml`, and `reusable-release-drafter.yml`) must still be called explicitly by each consuming repository, and every project that needs CI defines its own workflows under `.github/workflows/` — see [REPOSITORY_ONBOARDING.md](REPOSITORY_ONBOARDING.md).
 
@@ -134,7 +136,7 @@ Not every file in this repository applies to other organization repositories. Th
 
 ## How Organization Defaults Work
 
-This repository is the organization's `.github` repository. GitHub serves the files here as **defaults** for the organization's repositories.
+This repository is the organization's `.github` repository. GitHub serves the files here as **defaults** for the organization's repositories. That only works while this repository is **public**: GitHub serves default community health files from a public `.github` repository, so making it private would silently switch every default off.
 
 The rules are:
 
@@ -166,10 +168,10 @@ The default issue forms apply labels automatically: `bug`, `enhancement`, and `q
 
 Two things are therefore required for automatic labeling to work:
 
-1. **The label must exist in the destination repository.** It is present in this repository, because the default forms live here.
+1. **The label must exist in the destination repository** — and in this repository too, for the forms as they are used here. Label existence is a per-repository setting; the presence of the form files creates no labels anywhere.
 2. **New repositories need the labels up front.** Organization owners can configure default labels under **Organization Settings → Repository → General → Repository labels**. Default labels are included in **newly created repositories only** — adding, editing, or deleting an organization default label does not add, edit, or delete that label in existing repositories.
 
-Existing repositories in the organization therefore need `bug`, `enhancement`, and `question` created in them, or the forms will be submitted without a label. That is a repository-level action, performed by a maintainer of each repository (or automated with `scripts/sync_labels.py` — note that running `.github/workflows/sync-labels.yml` against another repository requires configuring an `ORG_LABELS_TOKEN` secret with repository write scope). The checklist in [`REPOSITORY_ONBOARDING.md`](REPOSITORY_ONBOARDING.md) covers it.
+Existing repositories in the organization therefore need `bug`, `enhancement`, and `question` created in them, or the forms will be submitted without a label. That is a repository-level action, performed by a maintainer of each repository (or automated with `scripts/sync_labels.py` — note that running `.github/workflows/sync-labels.yml` against another repository requires configuring an `ORG_LABELS_TOKEN` secret whose token can write labels in the target repositories (for a fine-grained personal access token: Issues: write, plus Metadata: read, on each target repository)). The checklist in [`REPOSITORY_ONBOARDING.md`](REPOSITORY_ONBOARDING.md) covers it.
 
 ---
 
@@ -205,7 +207,7 @@ Anything not on this list must be confirmed with the organization owners before 
 
 GitHub does not use an organization's `.github` repository as the source of a default license for other projects, so each software project needs its own license. That is a separate matter from licensing the contents of *this* repository — its documentation, the Python scripts, and the vendored schemas.
 
-- **The contents of this repository are licensed under Apache-2.0.** That covers the documentation, the Python scripts, the workflows, and the tool configuration, so that the organization defaults can be adopted and adapted in any repository, including proprietary ones.
+- **The contents of this repository are licensed under Apache-2.0.** That covers the documentation, the Python scripts, the workflows, and the tool configuration, so that the organization defaults can be adopted and adapted in any repository, including proprietary ones. The one carve-out is `CODE_OF_CONDUCT.md`, which is adapted from the Contributor Covenant v2.1 under CC BY 4.0, with the attribution in the file itself.
 - **The vendored schemas are a separate matter and are already covered.** The two schemas taken from [SchemaStore](https://github.com/SchemaStore/schemastore) are redistributed under that repository's **Apache-2.0** license, with the license text at [`schemas/third-party/LICENSE-Apache-2.0.txt`](schemas/third-party/LICENSE-Apache-2.0.txt) and the upstream notice at [`schemas/third-party/NOTICE-SchemaStore.txt`](schemas/third-party/NOTICE-SchemaStore.txt). The modified schema carries a notice stating what was changed, and the derived schema is identified as a derived work. See [`schemas/README.md`](schemas/README.md) and `schemas/PROVENANCE.json`.
 - **The upstream NOTICE is reproduced unchanged.** Apache-2.0 section 4(d) requires it to be redistributed as received, so it is never edited.
 
@@ -215,7 +217,7 @@ Copyright 2026 NaaB Tech. Changing this license requires the owners' approval an
 
 ## Security Baseline
 
-The organization defaults are scanned for committed secrets on every pull request, with [gitleaks](https://github.com/gitleaks/gitleaks) pinned to one version and its checksum verified. The configuration is in [`.gitleaks.toml`](.gitleaks.toml), which excludes `.git` metadata, `node_modules/`, local Python virtual environments (`.venv/`, `venv/`), and uncommitted local override files (`.env*.local`).
+The organization defaults are scanned for committed secrets on every pull request, with [gitleaks](https://github.com/gitleaks/gitleaks) pinned to one version and its checksum verified. The configuration is in [`.gitleaks.toml`](.gitleaks.toml), which excludes only `.git` metadata: a path allowlist for `node_modules/`, virtual environments, or `.env*.local` would also exempt committed content under those paths. Every scan also passes `--ignore-gitleaks-allow`, so an inline suppression comment in the tree under review cannot silence its own finding; false positives belong in the reviewed `.gitleaksignore` of the base commit.
 
 Three documents in [`drafts/`](drafts) record organization-level reviews and proposals. The organization profile proposal has been approved and published to `profile/README.md`; the remaining two do not change the security policy:
 
@@ -235,20 +237,20 @@ Three documents in [`drafts/`](drafts) record organization-level reviews and pro
 - **No unapproved legal commitments.** Safe-harbor provisions, immunity, indemnification, response-time guarantees, and bug bounty terms are business and legal decisions. They require the organization owners' approval and, where appropriate, legal review before they are written into these files.
 - **Repository-specific rules win.** A default must stay general enough to apply across different technologies. Anything that only makes sense for one repository belongs in that repository.
 - **Change discipline.** Changes to these files follow the conventions in [`CONTRIBUTING.md`](CONTRIBUTING.md), including the branch naming and commit message conventions described there.
-- **Validate before merging.** The `Validate documentation` workflow checks secret scanning (`gitleaks`), YAML syntax, GitHub Actions workflows (`actionlint`), spelling, the Python scripts, the GitHub form schemas, required file naming, internal links, Markdown formatting (`markdownlint`), and the layout tree in this file on every pull request. The validation itself reads only files in this repository, so a third-party website outage cannot fail a documentation change. Installing the tooling still needs access to the Python and npm package registries, so a registry outage can prevent the workflow from completing setup. Run the local subset of the same checks (Python 3.13 and Node.js 22 or newer are required; CI additionally runs the pinned `gitleaks` secret scans and `actionlint` — see [`validate-docs.yml`](.github/workflows/validate-docs.yml) — which are not reproduced below):
+- **Validate before merging.** The `Validate documentation` workflow checks secret scanning (`gitleaks`), YAML syntax, GitHub Actions workflows (`actionlint`), spelling, the Python scripts, the GitHub form schemas, required file naming, internal links, Markdown formatting (`markdownlint`), and the layout tree in this file on every pull request. The validation itself reads only files in this repository, so a third-party website outage cannot fail a documentation change. Installing the tooling still needs access to the Python and npm package registries, so a registry outage can prevent the workflow from completing setup. Run the local subset of the same checks (Python 3.13 exactly — the hash closure in `requirements-docs.txt` is complete for 3.13 — and Node.js 22, the version CI uses, are required; CI additionally runs the pinned `gitleaks` secret scans and `actionlint` — see [`validate-docs.yml`](.github/workflows/validate-docs.yml) — which are not reproduced below):
 
   ```bash
-  python -m pip install --requirement requirements-docs.txt
-  npm ci
+  python -m pip install --require-hashes --requirement requirements-docs.txt
+  npm ci --ignore-scripts --no-fund --no-audit
   python scripts/validate_docs.py .
   python scripts/test_validate_docs.py
-  codespell --check-hidden
-  ruff check scripts/
-  yamllint --strict --config-file .yamllint.yml .
+  python -m codespell_lib --check-hidden
+  python -m ruff check scripts/
+  python -m yamllint --strict --config-file .yamllint.yml .
   npx --no-install markdownlint --config .markdownlint.json "**/*.md"
   ```
 
-  The Python dependencies are pinned in `requirements-docs.txt` and the Node dependency tree is pinned in `package-lock.json`, so a local run and the CI run use the same versions. The [pre-commit](.pre-commit-config.yaml) hooks run a smaller subset of these checks (whitespace, YAML/JSON syntax, spelling, `ruff`, and `yamllint`) on each commit after installing the `pre-commit` framework separately (`python -m pip install pre-commit` or `pipx install pre-commit`; it is deliberately not part of `requirements-docs.txt`, because every hook version is pinned by `rev` in `.pre-commit-config.yaml`) and running `pre-commit install`; passing hooks is not a substitute for the full local commands above or for CI.
+  The Python dependencies are pinned in `requirements-docs.txt` and the Node dependency tree is pinned in `package-lock.json`, so a local run and the CI run use the same versions. The [pre-commit](.pre-commit-config.yaml) hooks run a smaller subset of these checks (whitespace, YAML/JSON syntax, spelling, `ruff`, and `yamllint`) on each commit after installing the `pre-commit` framework separately (`python -m pip install pre-commit==4.7.0` or `pipx install pre-commit==4.7.0`; it is deliberately not part of `requirements-docs.txt`, because every hook version is pinned by `rev` in `.pre-commit-config.yaml`) and running `pre-commit install`; passing hooks is not a substitute for the full local commands above or for CI.
 
 ---
 

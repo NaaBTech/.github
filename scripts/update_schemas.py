@@ -211,6 +211,24 @@ MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024
 DOWNLOAD_DEADLINE_SECONDS = 180
 
 
+def _is_confined_url(parts):
+    """True for an HTTPS URL on a confined host, with no userinfo or port.
+
+    The host alone is not the whole origin: userinfo
+    (https://www.schemastore.org@evil.example/) is already excluded by
+    checking the parsed hostname, but an explicit non-standard port or
+    embedded credentials on the real host would still reach a different
+    service than the one that publishes the schemas.
+    """
+    return (
+        parts.scheme == "https"
+        and parts.hostname in DOWNLOAD_HOSTS
+        and parts.username is None
+        and parts.password is None
+        and parts.port in (None, 443)
+    )
+
+
 class _ConfinedRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Follow redirects only to another confined HTTPS download host."""
 
@@ -220,10 +238,10 @@ class _ConfinedRedirectHandler(urllib.request.HTTPRedirectHandler):
             # Accessing .port validates it: a non-numeric or out-of-range port
             # raises ValueError, as does a malformed bracketed host.
             _port = parts.port
-            hostname = parts.hostname
+            _hostname = parts.hostname
         except ValueError as exc:
             raise UpdateError(f"refusing redirect to an untrusted URL: {newurl}") from exc
-        if parts.scheme != "https" or hostname not in DOWNLOAD_HOSTS:
+        if not _is_confined_url(parts):
             raise UpdateError(f"refusing redirect to an untrusted URL: {newurl}")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -232,24 +250,28 @@ def download(url):
     try:
         parts = urllib.parse.urlsplit(url)
         _port = parts.port
-        hostname = parts.hostname
+        _hostname = parts.hostname
     except ValueError as exc:
         raise UpdateError(f"refusing schema URL outside the confined HTTPS hosts: {url}") from exc
-    if parts.scheme != "https" or hostname not in DOWNLOAD_HOSTS:
+    if not _is_confined_url(parts):
         raise UpdateError(f"refusing schema URL outside the confined HTTPS hosts: {url}")
     request = urllib.request.Request(url, headers={"User-Agent": "naabtech-docs-audit"})
-    opener = urllib.request.build_opener(_ConfinedRedirectHandler())
+    # ProxyHandler({}) disables proxy environment variables, so a stray
+    # HTTPS_PROXY cannot reroute schema downloads.
+    opener = urllib.request.build_opener(
+        _ConfinedRedirectHandler(), urllib.request.ProxyHandler({})
+    )
     try:
         with opener.open(request, timeout=60) as response:
             try:
                 final = urllib.parse.urlsplit(response.geturl())
                 _final_port = final.port
-                final_hostname = final.hostname
+                _final_hostname = final.hostname
             except ValueError as exc:
                 raise UpdateError(
                     f"refusing response from an untrusted URL: {response.geturl()}"
                 ) from exc
-            if final.scheme != "https" or final_hostname not in DOWNLOAD_HOSTS:
+            if not _is_confined_url(final):
                 raise UpdateError(f"refusing response from an untrusted URL: {response.geturl()}")
             try:
                 declared_length = int(response.headers.get("Content-Length", ""))
@@ -288,7 +310,12 @@ def sha256_bytes(payload):
 
 
 def encode_json(data):
-    return (json.dumps(data, indent=2, ensure_ascii=False, sort_keys=False) + "\n").encode("utf-8")
+    try:
+        return (
+            json.dumps(data, indent=2, ensure_ascii=False, sort_keys=False) + "\n"
+        ).encode("utf-8")
+    except (UnicodeEncodeError, ValueError) as exc:
+        raise UpdateError(f"downloaded JSON cannot be re-encoded: {exc}") from exc
 
 
 def _branch_const(branch):
@@ -460,12 +487,35 @@ def build_artifacts(downloads):
         if name not in downloads:
             raise UpdateError(f"missing download for {name}")
 
+    # Sanity anchors: an empty or wrong upstream file must not be
+    # promoted as the license/notice the schemas are redistributed under.
+    license_text = downloads.get("third-party/LICENSE-Apache-2.0.txt", b"")
+    if b"Apache License" not in license_text:
+        raise UpdateError("downloaded LICENSE does not look like the Apache License")
+    notice_text = downloads.get("third-party/NOTICE-SchemaStore.txt", b"")
+    if b"Schema" not in notice_text:
+        raise UpdateError("downloaded NOTICE does not mention SchemaStore")
+
+    def reject_duplicate_keys(pairs):
+        mapping = {}
+        for key, value in pairs:
+            if key in mapping:
+                raise ValueError(f"duplicate key {key!r}")
+            mapping[key] = value
+        return mapping
+
     parsed = {}
     for name in UPSTREAM_SCHEMAS:
         try:
-            parsed[name] = json.loads(downloads[name].decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+            parsed[name] = json.loads(
+                downloads[name].decode("utf-8"),
+                object_pairs_hook=reject_duplicate_keys,
+            )
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError,
+                ValueError) as exc:
             raise UpdateError(f"{name} could not be parsed as JSON: {exc}") from exc
+        if not isinstance(parsed[name], dict) or not parsed[name].get("properties"):
+            raise UpdateError(f"{name} does not look like a form schema")
         check_is_schema(name, parsed[name])
 
     issue_forms = apply_min_length_patch(parsed["github-issue-forms.json"])
@@ -664,8 +714,10 @@ def release_update_lock(path):
         )
         return
     try:
-        with open(path, encoding="utf-8") as handle:
-            current = handle.read()
+        with open(path, "rb") as handle:
+            # Invalid UTF-8 in a foreign lock file must not crash the
+            # release path and mask the refresh result.
+            current = handle.read(65536).decode("utf-8", errors="replace")
     except OSError:
         current = None
     if current is None or f"token={token}" not in current.splitlines():

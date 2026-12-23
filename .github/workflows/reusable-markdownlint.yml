@@ -1,5 +1,7 @@
 name: Reusable Markdownlint
 
+# Call from pull_request (never pull_request_target; see the guard step).
+
 on:
   workflow_call:
     inputs:
@@ -26,6 +28,17 @@ jobs:
       contents: read
 
     steps:
+      # Trigger contract: call this from pull_request, push, schedule or
+      # workflow_dispatch -- never pull_request_target. The checkout below
+      # has no ref, so under pull_request_target it would scan the base
+      # branch and report a false green for the pull request's own code.
+      - name: Refuse pull_request_target (would scan the base branch)
+        if: github.event_name == 'pull_request_target'
+        run: |
+          echo "::error::Call this reusable workflow from pull_request, not pull_request_target."
+          echo "Under pull_request_target the checkout is the base branch, so the scan would not cover the pull request."
+          exit 1
+
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

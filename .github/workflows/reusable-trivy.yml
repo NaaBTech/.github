@@ -1,5 +1,7 @@
 name: Vulnerability scanning
 
+# Call from pull_request (never pull_request_target; see the guard step).
+
 on:
   workflow_call:
     inputs:
@@ -26,7 +28,10 @@ on:
         default: 'CRITICAL,HIGH'
         required: false
       exit-code:
-        description: Exit code when vulnerabilities are found ('0' for advisory, '1' to fail)
+        description: >-
+          Exit code when vulnerabilities are found. The default '0' is
+          advisory only: findings are reported but never fail the job.
+          Pass '1' to gate on them.
         type: string
         default: '0'
         required: false
@@ -39,7 +44,20 @@ jobs:
     name: Trivy scan
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
+      # Trigger contract: call this from pull_request, push, schedule or
+      # workflow_dispatch -- never pull_request_target. The checkout below
+      # has no ref, so under pull_request_target it would scan the base
+      # branch and report a false green for the pull request's own code.
+      - name: Refuse pull_request_target (would scan the base branch)
+        if: github.event_name == 'pull_request_target'
+        run: |
+          echo "::error::Call this reusable workflow from pull_request, not pull_request_target."
+          echo "Under pull_request_target the checkout is the base branch, so the scan would not cover the pull request."
+          exit 1
+
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -93,6 +111,10 @@ jobs:
         if: inputs.scan-type != 'image'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
+          # Pin the scanner itself, not only the action: trivy-action
+          # v0.36.0 otherwise installs its bundled default (Trivy
+          # v0.70.0). Bump deliberately; Dependabot does not see this pin.
+          version: 'v0.77.0'
           scan-type: ${{ inputs.scan-type }}
           scan-ref: ${{ inputs.scan-ref }}
           format: 'table'
@@ -103,6 +125,10 @@ jobs:
         if: inputs.scan-type == 'image'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
+          # Pin the scanner itself, not only the action: trivy-action
+          # v0.36.0 otherwise installs its bundled default (Trivy
+          # v0.70.0). Bump deliberately; Dependabot does not see this pin.
+          version: 'v0.77.0'
           scan-type: 'image'
           image-ref: ${{ inputs.image-ref || inputs.scan-ref }}
           format: 'table'
