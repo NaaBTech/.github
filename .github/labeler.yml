@@ -33,3 +33,13 @@ security:
           - 'scripts/**'
           - '.github/ISSUE_TEMPLATE/**'
           - '.github/DISCUSSION_TEMPLATE/**'
+          # Gate configuration and vendored schemas: weakening a lint
+          # gate or a schema is security-relevant too.
+          - 'schemas/**'
+          - 'ruff.toml'
+          - '.yamllint.yml'
+          - '.markdownlint.json'
+          - '.markdownlintignore'
+          - '.codespellrc'
+          - '.gitignore'
+          - '.gitattributes'

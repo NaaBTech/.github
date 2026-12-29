@@ -3315,7 +3315,7 @@ def run():
     err_buf = _io.StringIO()
     with contextlib.redirect_stderr(err_buf):
         no_token_exit = sync_labels.sync_api("NaaBTech/test-repo", token=None, dry_run=False)
-    if no_token_exit != 1 or "personal access token" not in err_buf.getvalue():
+    if no_token_exit != 1 or "GITHUB_TOKEN" not in err_buf.getvalue():
         failures.append("sync_labels: sync_api without token did not exit with 1")
 
     behavior += 1
@@ -3378,7 +3378,7 @@ def run():
             os.environ["GITHUB_TOKEN"] = orig_gh_token
         if orig_gh_cli_token is not None:
             os.environ["GH_TOKEN"] = orig_gh_cli_token
-    if missing_tok_exit != 1 or "personal access token" not in missing_tok_buf.getvalue():
+    if missing_tok_exit != 1 or "GITHUB_TOKEN" not in missing_tok_buf.getvalue():
         failures.append(
             "sync_labels: main() without token or --dry-run did not fail cleanly: "
             f"exit={missing_tok_exit} stderr={missing_tok_buf.getvalue()!r}"
@@ -3396,14 +3396,18 @@ def run():
     behavior += 1
 
     class _FakeResponse:
-        def __init__(self, status):
+        def __init__(self, status, body=b""):
             self.status = status
+            self._body = body
 
         def __enter__(self):
             return self
 
         def __exit__(self, *_args):
             return False
+
+        def read(self, _size=-1):
+            return self._body
 
     captured_requests = []
 
@@ -3419,7 +3423,13 @@ def run():
             raise _urllib_error.HTTPError(
                 request.full_url, 422, "Unprocessable Entity", {}, _io.BytesIO(body)
             )
-        return _FakeResponse(200)
+        payload = json.loads(request.data.decode("utf-8"))
+        echo = {
+            "name": payload.get("new_name") or payload.get("name"),
+            "color": payload.get("color"),
+            "description": payload.get("description"),
+        }
+        return _FakeResponse(200, json.dumps(echo).encode("utf-8"))
 
     sync_labels._open = patch_fallback_open
     patch_out = _io.StringIO()
@@ -3838,15 +3848,21 @@ def run():
     class _CreatedResponse:
         status = 201
 
+        def __init__(self, body):
+            self._body = body
+
         def __enter__(self):
             return self
 
         def __exit__(self, *_args):
             return False
 
+        def read(self, _size=-1):
+            return self._body
+
     def recording_open(request, **_kwargs):
         captured.append(request)
-        return _CreatedResponse()
+        return _CreatedResponse(request.data)
 
     orig_open = sync_labels._open
     sync_labels._open = recording_open
@@ -4022,7 +4038,7 @@ def run():
     ws_buf = _io.StringIO()
     with contextlib.redirect_stderr(ws_buf):
         ws_exit = sync_labels.sync_api("NaaBTech/test-repo", token="   \t\n")
-    if ws_exit != 1 or "personal access token" not in ws_buf.getvalue():
+    if ws_exit != 1 or "GITHUB_TOKEN" not in ws_buf.getvalue():
         failures.append(
             f"sync_labels: whitespace token was accepted: exit={ws_exit} err={ws_buf.getvalue()!r}"
         )
@@ -4211,6 +4227,205 @@ def run():
                 )
     finally:
         shutil.rmtree(html_anchor_root, ignore_errors=True)
+
+
+    # ------------------------------------------------------------------
+    # Behavior cases: 2026-12-28 fresh-eyes round.
+    # ------------------------------------------------------------------
+    behavior += 1
+    import time as _time
+
+    _start = _time.monotonic()
+    _targets = extract_link_targets("<a " * 20000)
+    if _targets or _time.monotonic() - _start > 5:
+        failures.append("html scanner: repeated '<a ' was slow or produced targets")
+    if extract_link_targets('<a href="x.md">y</a> <img src="i.png">') != ["x.md", "i.png"]:
+        failures.append("html scanner: ordinary href/src targets were missed")
+    if extract_link_targets("<a data-href=\"no.md\">y</a>") != []:
+        failures.append("html scanner: data-href was treated as href")
+
+    behavior += 1
+    if validate_docs.external_ref_errors({"$ref": "file:///etc/passwd"}):
+        pass
+    else:
+        failures.append("schema refs: file:// $ref was accepted")
+    if validate_docs.external_ref_errors({"$ref": "#/definitions/x"}):
+        failures.append("schema refs: fragment $ref was rejected")
+    try:
+        validate_docs.schema_validator({"$schema": "https://example.invalid/dialect"})
+    except ValueError:
+        pass
+    else:
+        failures.append("schema dialect: unknown dialect was silently downgraded")
+    try:
+        update_schemas.check_is_schema("x", {"$ref": "https://example.invalid/x.json"})
+    except update_schemas.UpdateError:
+        pass
+    else:
+        failures.append("schema refs: updater accepted a remote $ref")
+
+    behavior += 1
+    _data, _err = parse_yaml_text("true: a\n1: b\n")
+    if _data is not None or not _err or "duplicate" not in _err:
+        failures.append(f"yaml keys: true/1 collision accepted: {_err!r} {_data!r}")
+    _data, _err = parse_yaml_text("a: 1\nb: 2\n")
+    if _err or _data != {"a": 1, "b": 2}:
+        failures.append("yaml keys: ordinary mapping rejected")
+
+    behavior += 1
+    for _url, _ok in (
+        ("https://github.com/orgs/NaaBTech/discussions", True),
+        ("http://example.com/", False),
+        ("https://user:pass@example.com/", False),
+        ("https://example.com\\@evil.example/", False),
+        ("https://[::1]/", False),
+        ("https://127.0.0.1/", False),
+    ):
+        if _is_valid_contact_url(_url) != _ok:
+            failures.append(f"contact url: {_url!r} validity should be {_ok}")
+    if split_link_target("C:/Windows/win.ini")[0] is None:
+        failures.append("links: Windows drive path treated as external")
+    if split_link_target("file:///etc/passwd")[0] is None:
+        failures.append("links: file: URL treated as external")
+
+    behavior += 1
+    _form = {
+        "name": "Test form",
+        "description": "d",
+        "body": [
+            {
+                "type": "input",
+                "id": "abc\n",
+                "attributes": {"label": "Subject"},
+            }
+        ],
+    }
+    if not validate_docs.form_rule_errors("f", _form):
+        failures.append("form id: trailing-newline id was accepted")
+
+    behavior += 1
+    _root = make_temp_repo(
+        files={
+            "SECURITY.md": "",
+            "LICENSE": "Apache License Version 2.0",
+            "CODE_OF_CONDUCT.md": "conduct",
+            "CONTRIBUTING.md": "contributing",
+            "SUPPORT.md": "support",
+            ".github/ISSUE_TEMPLATE/legacy.md": "---\nname: Legacy\n---\n",
+        }
+    )
+    try:
+        _errors, _warnings = run_checks(_root)
+    finally:
+        shutil.rmtree(_root, ignore_errors=True)
+    if not any("SECURITY.md" in m and "empty" in m for m in _errors):
+        failures.append(f"health files: empty SECURITY.md accepted: {_errors}")
+    if not any("legacy Markdown" in m for m in _errors):
+        failures.append("templates: legacy .md issue template accepted")
+    # Case-insensitive filesystems (Windows, default macOS) cannot hold
+    # Readme2.md beside README2.md, so verify collision detection via a
+    # synthetic inventory returned by repo_files().
+    _orig_repo_files = validate_docs.repo_files
+    validate_docs.repo_files = lambda _root, _suffixes=None: (
+        [("/fake/Readme2.md", "Readme2.md"), ("/fake/README2.md", "README2.md")],
+        [],
+    )
+    try:
+        _collision_errors = validate_docs.case_collision_errors("/fake")
+    finally:
+        validate_docs.repo_files = _orig_repo_files
+    if not any("collides" in m for m in _collision_errors):
+        failures.append("case collision: Readme2.md/README2.md accepted")
+    if _is_valid_contact_url("https://@example.com/"):
+        failures.append("contact url: empty username https://@example.com/ was accepted")
+
+    behavior += 1
+    _prov_root = make_temp_repo()
+    try:
+        os.makedirs(os.path.join(_prov_root, "schemas", "third-party"), exist_ok=True)
+        shutil.copy(
+            os.path.join(SCHEMA_SOURCE_DIR, "PROVENANCE.json"),
+            os.path.join(_prov_root, "schemas", "PROVENANCE.json"),
+        )
+        for _name in ("LICENSE-Apache-2.0.txt", "NOTICE-SchemaStore.txt"):
+            shutil.copy(
+                os.path.join(SCHEMA_SOURCE_DIR, "third-party", _name),
+                os.path.join(_prov_root, "schemas", "third-party", _name),
+            )
+        if provenance_errors(_prov_root):
+            failures.append("provenance: genuine record reported errors")
+        _prov_path = os.path.join(_prov_root, "schemas", "PROVENANCE.json")
+        with open(_prov_path, encoding="utf-8") as _handle:
+            _prov = json.load(_handle)
+        _prov["source"] = "https://evil.example/"
+        with open(_prov_path, "w", encoding="utf-8") as _handle:
+            json.dump(_prov, _handle)
+        if not provenance_errors(_prov_root):
+            failures.append("provenance: tampered source was accepted")
+    finally:
+        shutil.rmtree(_prov_root, ignore_errors=True)
+
+    behavior += 1
+    # A bare sync invocation must refuse instead of mutating a default repo,
+    # and a 201 whose body does not echo the label must not count as synced.
+    _argv = sys.argv
+    sys.argv = ["sync_labels.py"]
+    try:
+        with contextlib.redirect_stderr(_io.StringIO()):
+            _bare_exit = sync_labels.main()
+    finally:
+        sys.argv = _argv
+    if _bare_exit != 2:
+        failures.append(f"sync_labels: bare invocation exit was {_bare_exit}, not 2")
+
+    def _wrong_body_open(request, **_kwargs):
+        return _FakeResponse(201, b'{"name":"other","color":"000000","description":"x"}')
+
+    sync_labels._open = _wrong_body_open
+    try:
+        with contextlib.redirect_stderr(_io.StringIO()), contextlib.redirect_stdout(_io.StringIO()):
+            _wrong_exit = sync_labels.sync_api("NaaBTech/test-repo", token="dummy-token")
+    finally:
+        sync_labels._open = orig_open
+    if _wrong_exit != 1:
+        failures.append("sync_labels: wrong-body 201 counted as synced")
+
+    behavior += 1
+    # Weakened chooser schema / fake license must not be promoted.
+    _downloads = {}
+    for _name in list(update_schemas.UPSTREAM_SCHEMAS) + list(
+        update_schemas.UPSTREAM_THIRD_PARTY
+    ):
+        with open(os.path.join(SCHEMA_SOURCE_DIR, _name.replace("/", os.sep)), "rb") as _h:
+            _downloads[_name] = _h.read()
+    _weak = dict(_downloads)
+    _weak["github-issue-config.json"] = b'{"type": "object", "properties": {"x": {}}}'
+    try:
+        update_schemas.build_artifacts(_weak)
+    except update_schemas.UpdateError:
+        pass
+    else:
+        failures.append("updater: weakened chooser schema was promoted")
+    _fake = dict(_downloads)
+    _fake["third-party/LICENSE-Apache-2.0.txt"] = b"Apache License (fake)"
+    try:
+        update_schemas.build_artifacts(_fake)
+    except update_schemas.UpdateError:
+        pass
+    else:
+        failures.append("updater: fake LICENSE was promoted")
+    _nan = dict(_downloads)
+    _nan["github-issue-config.json"] = (
+        b'{"type":"object","minimum":NaN,"properties":'
+        b'{"blank_issues_enabled":{},"contact_links":{}},'
+        b'"additionalProperties":false}'
+    )
+    try:
+        update_schemas.build_artifacts(_nan)
+    except update_schemas.UpdateError:
+        pass
+    else:
+        failures.append("updater: NaN schema constant was promoted")
 
     checked = negative + positive + behavior
     applicable = checked + skipped

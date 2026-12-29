@@ -29,6 +29,7 @@ schemas/.staging-*/
 # convention holds no real values.
 .env
 .env.*
+*.env
 !.env.example
 .envrc
 .npmrc
@@ -49,3 +50,24 @@ credentials.json
 *.tfstate
 *.tfstate.*
 .secrets/
+*.tfvars
+*.tfvars.json
+*credentials*.json
+service-account*.json
+*-key.json
+secrets.json
+secrets.yml
+secrets.yaml
+.netrc
+.aws/
+.ssh/
+kubeconfig
+*.ovpn
+*.kdbx
+*.agekey
+.DS_Store
+Thumbs.db
+
+# Manual-apply packages are local delivery artifacts, never committed.
+*-manual-apply-*.zip
+README-APPLY.txt

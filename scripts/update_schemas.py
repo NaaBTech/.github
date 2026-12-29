@@ -261,8 +261,12 @@ def download(url):
     opener = urllib.request.build_opener(
         _ConfinedRedirectHandler(), urllib.request.ProxyHandler({})
     )
+    deadline = time.monotonic() + DOWNLOAD_DEADLINE_SECONDS
     try:
-        with opener.open(request, timeout=60) as response:
+        # The deadline starts before connecting, so a server trickling
+        # response headers cannot hold the refresh open past it either;
+        # the per-operation socket timeout is the remaining budget.
+        with opener.open(request, timeout=DOWNLOAD_DEADLINE_SECONDS) as response:
             try:
                 final = urllib.parse.urlsplit(response.geturl())
                 _final_port = final.port
@@ -281,7 +285,6 @@ def download(url):
                 raise UpdateError(f"download exceeds the size limit: {url}")
             chunks = []
             total = 0
-            deadline = time.monotonic() + DOWNLOAD_DEADLINE_SECONDS
             while total <= MAX_DOWNLOAD_BYTES:
                 if time.monotonic() >= deadline:
                     raise UpdateError(
@@ -466,8 +469,46 @@ def derive_vulnerability_schema(issue_forms_schema):
     return schema
 
 
+KNOWN_SCHEMA_DIALECTS = {
+    "http://json-schema.org/draft-04/schema#",
+    "http://json-schema.org/draft-06/schema#",
+    "http://json-schema.org/draft-07/schema#",
+    "https://json-schema.org/draft/2019-09/schema",
+    "https://json-schema.org/draft/2020-12/schema",
+}
+
+
 def check_is_schema(name, data):
-    """Raise unless the document is a valid JSON Schema."""
+    """Raise unless the document is a valid, self-contained JSON Schema.
+
+    An unknown dialect fails closed instead of being silently downgraded,
+    and a $ref that resolves outside the document (file://, https://)
+    is refused: the vendored schemas must never make validation read a
+    local file or fetch a URL.
+    """
+    if isinstance(data, dict):
+        dialect = data.get("$schema")
+        if dialect is not None and dialect not in KNOWN_SCHEMA_DIALECTS:
+            raise UpdateError(f"{name} declares an unknown dialect {dialect!r}")
+    seen = set()
+    stack = [data]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            ref = node.get("$ref")
+            if isinstance(ref, str) and not ref.startswith("#"):
+                raise UpdateError(
+                    f"{name} contains a $ref outside the document: {ref!r}"
+                )
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            stack.extend(node)
     try:
         validator_for(data).check_schema(data)
     except Exception as exc:  # noqa: BLE001
@@ -490,10 +531,15 @@ def build_artifacts(downloads):
     # Sanity anchors: an empty or wrong upstream file must not be
     # promoted as the license/notice the schemas are redistributed under.
     license_text = downloads.get("third-party/LICENSE-Apache-2.0.txt", b"")
-    if b"Apache License" not in license_text:
+    if (
+        b"Apache License" not in license_text
+        or b"Version 2.0, January 2004" not in license_text
+        or b"TERMS AND CONDITIONS FOR USE" not in license_text
+        or len(license_text) < 5000
+    ):
         raise UpdateError("downloaded LICENSE does not look like the Apache License")
     notice_text = downloads.get("third-party/NOTICE-SchemaStore.txt", b"")
-    if b"Schema" not in notice_text:
+    if b"JSON Schema Store" not in notice_text:
         raise UpdateError("downloaded NOTICE does not mention SchemaStore")
 
     def reject_duplicate_keys(pairs):
@@ -510,6 +556,9 @@ def build_artifacts(downloads):
             parsed[name] = json.loads(
                 downloads[name].decode("utf-8"),
                 object_pairs_hook=reject_duplicate_keys,
+                parse_constant=lambda value: (_ for _ in ()).throw(
+                    ValueError(f"non-JSON constant {value!r}")
+                ),
             )
         except (UnicodeDecodeError, json.JSONDecodeError, RecursionError,
                 ValueError) as exc:
@@ -517,6 +566,20 @@ def build_artifacts(downloads):
         if not isinstance(parsed[name], dict) or not parsed[name].get("properties"):
             raise UpdateError(f"{name} does not look like a form schema")
         check_is_schema(name, parsed[name])
+
+    # Semantic anchor for the chooser schema: a weakened upstream schema
+    # (for example {"type": "object"}) must not be promoted, because it
+    # would silently stop validating the issue template configuration.
+    config_schema = parsed["github-issue-config.json"]
+    config_properties = config_schema.get("properties")
+    if (
+        not isinstance(config_properties, dict)
+        or not {"blank_issues_enabled", "contact_links"} <= set(config_properties)
+        or config_schema.get("additionalProperties") is not False
+    ):
+        raise UpdateError(
+            "github-issue-config.json does not look like the chooser schema"
+        )
 
     issue_forms = apply_min_length_patch(parsed["github-issue-forms.json"])
     check_is_schema("github-issue-forms.json", issue_forms)
@@ -611,7 +674,28 @@ def stage_artifacts(artifacts, staging_dir):
             staging_root, name, f"the staged artifact {name}", allow_missing=True
         )
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as handle:
+        # O_EXCL|O_NOFOLLOW: a pre-planted symlink or hardlink in the
+        # staging area must not redirect the write to another file.
+        # Re-staging over our own earlier regular file is allowed by
+        # unlinking it first; a link (symbolic, or hard with nlink > 1)
+        # is refused instead.
+        if os.path.lexists(path):
+            info = os.lstat(path)
+            import stat as _stat
+
+            if not _stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+                raise UpdateError(
+                    f"refusing to stage {name} over a link or special file"
+                )
+            os.unlink(path)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        try:
+            fd = os.open(path, flags, 0o644)
+        except OSError as exc:
+            raise UpdateError(f"could not stage {name}: {exc}") from exc
+        with os.fdopen(fd, "wb") as handle:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
@@ -624,16 +708,21 @@ def verify_staged(artifacts, staging_dir):
         path = contained_path(
             staging_root, name, f"the staged artifact {name}", allow_missing=True
         )
-        if not os.path.exists(path):
-            raise UpdateError(f"staged file is missing: {name}")
+        if os.path.islink(path) or not os.path.isfile(path):
+            raise UpdateError(f"staged file is missing or not regular: {name}")
         with open(path, "rb") as handle:
             staged = handle.read()
         if sha256_bytes(staged) != sha256_bytes(payload):
             raise UpdateError(f"staged file does not match the built artifact: {name}")
         if name.endswith(".json"):
             try:
-                json.loads(staged.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                json.loads(
+                    staged.decode("utf-8"),
+                    parse_constant=lambda value: (_ for _ in ()).throw(
+                        ValueError(f"non-JSON constant {value!r}")
+                    ),
+                )
+            except (UnicodeDecodeError, ValueError) as exc:
                 raise UpdateError(
                     f"staged file is not valid JSON: {name}: {exc}"
                 ) from exc

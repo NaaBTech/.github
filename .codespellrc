@@ -1,2 +1,2 @@
 [codespell]
-skip = ./.git,./node_modules,./.venv,./venv,./schemas/third-party,./schemas/github-issue-forms.json,./schemas/github-vulnerability-report-form.json,./schemas/github-issue-config.json,./package-lock.json,./schemas/.naabtech-backups,./schemas/.staging-*
+skip = ./.git,./node_modules,./.venv,./venv,./schemas/third-party,./schemas/github-issue-forms.json,./schemas/github-vulnerability-report-form.json,./schemas/github-issue-config.json,./package-lock.json,./schemas/.naabtech-backups,./schemas/.staging-*,./.ruff_cache,./.pytest_cache,./scripts/__pycache__

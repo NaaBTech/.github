@@ -11,11 +11,11 @@ equivalent GitHub CLI (gh) commands instead of calling the API.
 
 Usage:
     python scripts/sync_labels.py --dry-run
-    GITHUB_TOKEN=<token> python scripts/sync_labels.py --repo NaaBTech/<repository>
     GITHUB_TOKEN=... python scripts/sync_labels.py --repo NaaBTech/<repository>
     (pass the token through the environment, never on the command line,
-    where it would be visible in process listings and shell history)
-    python scripts/sync_labels.py --export-gh
+    where it would be visible in process listings and shell history;
+    there is deliberately no --token option)
+    python scripts/sync_labels.py --export-gh --repo NaaBTech/<repository>
 """
 
 import argparse
@@ -197,6 +197,9 @@ def _double_quote(value):
         .replace('"', '\\"')
         .replace("$", "\\$")
         .replace("`", "\\`")
+        .replace("!", "\\!")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
     )
     return f'"{escaped}"'
 
@@ -204,7 +207,11 @@ def _double_quote(value):
 def export_gh_commands(repo=None):
     """Output gh CLI commands to create the standard labels."""
     target = f" --repo {shlex.quote(repo)}" if repo else ""
-    lines = [f"# Standard labels for NaaB Tech repositories{target}"]
+    lines = [
+        f"# Standard labels for NaaB Tech repositories{target}",
+        "# --force creates each label or overwrites its color and",
+        "# description if it already exists; review before pasting.",
+    ]
     for label in STANDARD_LABELS:
         lines.append(
             f"gh label create {_double_quote(label['name'])} "
@@ -212,6 +219,35 @@ def export_gh_commands(repo=None):
             f"--description {_double_quote(label['description'])} --force{target}"
         )
     return "\n".join(lines)
+
+
+def _read_body(response):
+    """Read a bounded response body, returning b'' on any failure."""
+    try:
+        return response.read(65536) or b""
+    except Exception:  # noqa: BLE001 - a failed read is a failed sync
+        return b""
+
+
+def _response_matches(body, label):
+    """True when an API response body carries the requested label fields.
+
+    A bare 2xx is not proof the label now has the standard color and
+    description; verify the returned object instead of trusting status.
+    """
+    try:
+        parsed = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return False
+    if not isinstance(parsed, dict):
+        return False
+    return (
+        isinstance(parsed.get("name"), str)
+        and parsed["name"].casefold() == label["name"].casefold()
+        and isinstance(parsed.get("color"), str)
+        and parsed["color"].lower().lstrip("#") == label["color"].lower()
+        and parsed.get("description") == label["description"]
+    )
 
 
 def sync_api(repo, token, dry_run=False):
@@ -230,8 +266,8 @@ def sync_api(repo, token, dry_run=False):
 
     if not isinstance(token, str) or not token.strip():
         sys.stderr.write(
-            "error: a GitHub personal access token (--token or GITHUB_TOKEN) is required "
-            "to apply labels.\n"
+            "error: a GitHub token in the GITHUB_TOKEN environment variable "
+            "is required to apply labels.\n"
         )
         return 1
     token = token.strip()
@@ -268,6 +304,7 @@ def sync_api(repo, token, dry_run=False):
         try:
             with _open(req, timeout=30) as resp:
                 status = resp.status
+                response_body = _read_body(resp)
         except urllib.error.HTTPError as exc:
             error_body = _read_error_body(exc)
             detail = _format_error_detail(exc, error_body)
@@ -288,6 +325,7 @@ def sync_api(repo, token, dry_run=False):
                 try:
                     with _open(patch_req, timeout=30) as patch_resp:
                         patch_status = patch_resp.status
+                        patch_body = _read_body(patch_resp)
                 except urllib.error.HTTPError as patch_exc:
                     patch_detail = _error_detail(patch_exc)
                     sys.stderr.write(f"failed to update {label['name']}: {patch_detail}\n")
@@ -297,9 +335,14 @@ def sync_api(repo, token, dry_run=False):
                 except (urllib.error.URLError, OSError, http.client.HTTPException) as patch_exc:
                     sys.stderr.write(f"failed to update {label['name']}: {patch_exc}\n")
                     continue
-                if patch_status == 200:
+                if patch_status == 200 and _response_matches(patch_body, label):
                     print(f"updated: {label['name']}")
                     success += 1
+                elif patch_status == 200:
+                    sys.stderr.write(
+                        f"failed to update {label['name']}: the API response "
+                        "does not carry the requested name/color/description\n"
+                    )
                 else:
                     sys.stderr.write(
                         f"failed to update {label['name']}: unexpected HTTP {patch_status}\n"
@@ -312,9 +355,14 @@ def sync_api(repo, token, dry_run=False):
         except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
             sys.stderr.write(f"failed to create {label['name']}: {exc}\n")
         else:
-            if status in (200, 201):
+            if status in (200, 201) and _response_matches(response_body, label):
                 print(f"created: {label['name']}")
                 success += 1
+            elif status in (200, 201):
+                sys.stderr.write(
+                    f"failed to create {label['name']}: the API response "
+                    "does not carry the requested name/color/description\n"
+                )
             else:
                 sys.stderr.write(
                     f"failed to create {label['name']}: unexpected HTTP {status}\n"
@@ -330,12 +378,12 @@ def main():
     )
     parser.add_argument(
         "--repo",
-        default="NaaBTech/.github",
-        help="Target repository (e.g. NaaBTech/my-project). Defaults to NaaBTech/.github.",
-    )
-    parser.add_argument(
-        "--token",
-        help="GitHub token (defaults to GITHUB_TOKEN or GH_TOKEN environment variable).",
+        default=None,
+        help=(
+            "Target repository (e.g. NaaBTech/my-project). Required when "
+            "applying labels or exporting commands, so a bare invocation "
+            "cannot mutate a default repository by accident."
+        ),
     )
     parser.add_argument(
         "--dry-run",
@@ -350,8 +398,20 @@ def main():
 
     args = parser.parse_args()
 
+    if args.export_gh and args.dry_run:
+        sys.stderr.write("error: --export-gh and --dry-run cannot be combined.\n")
+        return 2
+    if not args.repo:
+        if args.dry_run:
+            args.repo = "NaaBTech/.github"
+        else:
+            sys.stderr.write(
+                "error: --repo is required when applying labels or "
+                "exporting commands (for example --repo NaaBTech/my-project).\n"
+            )
+            return 2
     if args.export_gh:
-        if args.repo and not is_valid_repo(args.repo):
+        if not is_valid_repo(args.repo):
             sys.stderr.write(
                 f"error: invalid repository '{args.repo}'. Expected 'owner/repository'.\n"
             )
@@ -359,7 +419,7 @@ def main():
         print(export_gh_commands(args.repo))
         return 0
 
-    token = args.token or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     return sync_api(args.repo, token, dry_run=args.dry_run)
 
 

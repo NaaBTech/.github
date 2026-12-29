@@ -107,6 +107,35 @@ jobs:
             exit 1
           fi
 
+      # The scanner configuration must not come from the tree under
+      # review: a pull request adding a vulnerable dependency plus a
+      # .trivyignore line, a trivy.yaml narrowing the scan, or a
+      # trivy-secret.yaml disabling rules would otherwise scan green.
+      # Neutralize tree config files and point the action at empty
+      # trusted files in RUNNER_TEMP instead.
+      - name: Neutralize tree scanner configuration
+        id: trusted-config
+        env:
+          SCAN_REF: ${{ inputs.scan-ref }}
+        run: |
+          set -euo pipefail
+          disabled_dir="$(mktemp -d "${RUNNER_TEMP}/trivy-disabled.XXXXXX")"
+          idx=0
+          for dir in "." "${SCAN_REF}"; do
+            [ -d "${dir}" ] || continue
+            idx=$((idx + 1))
+            for name in trivy.yaml trivy.yml .trivyignore .trivyignore.yaml trivy-secret.yaml; do
+              if [ -e "${dir}/${name}" ] || [ -L "${dir}/${name}" ]; then
+                mv "${dir}/${name}" "${disabled_dir}/${idx}-${name}"
+                echo "Disabled tree scanner config: ${dir}/${name}"
+              fi
+            done
+          done
+          printf '{}\n' > "${RUNNER_TEMP}/trivy-empty.yaml"
+          : > "${RUNNER_TEMP}/trivy-empty.ignore"
+          echo "config=${RUNNER_TEMP}/trivy-empty.yaml" >> "$GITHUB_OUTPUT"
+          echo "ignore=${RUNNER_TEMP}/trivy-empty.ignore" >> "$GITHUB_OUTPUT"
+
       - name: Run Trivy filesystem or repository scan
         if: inputs.scan-type != 'image'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
@@ -120,6 +149,8 @@ jobs:
           format: 'table'
           severity: ${{ inputs.severity }}
           exit-code: ${{ inputs.exit-code }}
+          trivy-config: ${{ steps.trusted-config.outputs.config }}
+          trivyignores: ${{ steps.trusted-config.outputs.ignore }}
 
       - name: Run Trivy container image scan
         if: inputs.scan-type == 'image'
@@ -134,3 +165,5 @@ jobs:
           format: 'table'
           severity: ${{ inputs.severity }}
           exit-code: ${{ inputs.exit-code }}
+          trivy-config: ${{ steps.trusted-config.outputs.config }}
+          trivyignores: ${{ steps.trusted-config.outputs.ignore }}

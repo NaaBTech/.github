@@ -27,6 +27,15 @@ jobs:
       pull-requests: read
 
     steps:
+      # This job holds a contents:write token. It drafts notes for merged
+      # work, so it must never run on a pull request event, where a fork
+      # could otherwise reach a third-party action with a write token.
+      - name: Refuse pull request events
+        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+        run: |
+          echo "::error::Call reusable-release-drafter.yml from push or workflow_dispatch, not from a pull request event."
+          exit 1
+
       # The configuration name is a filename inside .github/; reject
       # absolute paths, parent traversal, and leading-dash values before
       # the action reads a path built from it.

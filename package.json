@@ -3,6 +3,16 @@
   "version": "0.0.0",
   "private": true,
   "description": "Documentation linting tooling for the NaaB Tech GitHub organization defaults repository.",
+  "license": "Apache-2.0",
+  "author": "NaaB Tech (https://naabtech.ir)",
+  "homepage": "https://github.com/NaaBTech/.github#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NaaBTech/.github.git"
+  },
+  "bugs": {
+    "url": "https://github.com/NaaBTech/.github/issues"
+  },
   "scripts": {
     "lint": "npm run lint:markdown",
     "lint:markdown": "markdownlint --config .markdownlint.json \"**/*.md\""

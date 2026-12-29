@@ -47,6 +47,8 @@ jobs:
       - name: Scan the committed files for secrets
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           config_args=()
@@ -57,24 +59,50 @@ jobs:
             fi
           }
           trap restore_local_ignore EXIT
-          if [ -n "${PR_BASE}" ]; then
-            gitleaks_config="${RUNNER_TEMP}/gitleaks.toml"
-            if git cat-file -e "${PR_BASE}:.gitleaks.toml" 2>/dev/null; then
-              git show "${PR_BASE}:.gitleaks.toml" > "${gitleaks_config}"
+          # Config source: the PR base, else the commit before a push.
+          # A push with no available predecessor (new branch, rewritten
+          # history) falls back to default rules with an empty ignore --
+          # never the pushed tree's own config, which could allowlist
+          # the very secret the push introduces. Schedule/dispatch runs
+          # use the committed config of the ref they were started on.
+          config_base="${PR_BASE}"
+          if [ -z "${config_base}" ] && [ "${EVENT_NAME}" = "push" ]; then
+            if [ -n "${PUSH_BEFORE}" ] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+              config_base="${PUSH_BEFORE}"
             else
-              printf 'title = "gitleaks default rules"\n[extend]\nuseDefault = true\n' > "${gitleaks_config}"
+              config_base="none"
             fi
-            gitleaks_ignore="${RUNNER_TEMP}/.gitleaksignore"
-            if git cat-file -e "${PR_BASE}:.gitleaksignore" 2>/dev/null; then
-              git show "${PR_BASE}:.gitleaksignore" > "${gitleaks_ignore}"
+          fi
+          if [ -n "${config_base}" ]; then
+            PR_BASE="${config_base}"
+            if [ "${PR_BASE}" = "none" ]; then
+              PR_BASE=""
+              printf 'title = "gitleaks default rules"\n[extend]\nuseDefault = true\n' > "${RUNNER_TEMP}/gitleaks.toml"
+              : > "${RUNNER_TEMP}/.gitleaksignore"
+              if [ -e .gitleaksignore ] || [ -L .gitleaksignore ]; then
+                had_local_ignore=true
+                mv .gitleaksignore "${RUNNER_TEMP}/tree.gitleaksignore"
+              fi
+              config_args=(--config "${RUNNER_TEMP}/gitleaks.toml" --gitleaks-ignore-path "${RUNNER_TEMP}/.gitleaksignore")
             else
-              : > "${gitleaks_ignore}"
+              gitleaks_config="${RUNNER_TEMP}/gitleaks.toml"
+              if git cat-file -e "${PR_BASE}:.gitleaks.toml" 2>/dev/null; then
+                git show "${PR_BASE}:.gitleaks.toml" > "${gitleaks_config}"
+              else
+                printf 'title = "gitleaks default rules"\n[extend]\nuseDefault = true\n' > "${gitleaks_config}"
+              fi
+              gitleaks_ignore="${RUNNER_TEMP}/.gitleaksignore"
+              if git cat-file -e "${PR_BASE}:.gitleaksignore" 2>/dev/null; then
+                git show "${PR_BASE}:.gitleaksignore" > "${gitleaks_ignore}"
+              else
+                : > "${gitleaks_ignore}"
+              fi
+              if [ -e .gitleaksignore ] || [ -L .gitleaksignore ]; then
+                had_local_ignore=true
+                mv .gitleaksignore "${RUNNER_TEMP}/tree.gitleaksignore"
+              fi
+              config_args=(--config "${gitleaks_config}" --gitleaks-ignore-path "${gitleaks_ignore}")
             fi
-            if [ -e .gitleaksignore ] || [ -L .gitleaksignore ]; then
-              had_local_ignore=true
-              mv .gitleaksignore "${RUNNER_TEMP}/tree.gitleaksignore"
-            fi
-            config_args=(--config "${gitleaks_config}" --gitleaks-ignore-path "${gitleaks_ignore}")
           fi
           gitleaks detect --ignore-gitleaks-allow --source . --no-git --redact --no-banner --verbose "${config_args[@]}"
 
@@ -134,8 +162,9 @@ jobs:
           set -euo pipefail
           # When the previous commit is available, take the configuration
           # and ignore file from it rather than from the pushed tree. When
-          # it is not (new branch or rewritten history), the committed
-          # configuration is used, as before.
+          # it is not (new branch or rewritten history), fall back to
+          # default rules with an empty ignore -- never the pushed tree's
+          # own allowlist.
           config_args=()
           had_local_ignore=false
           restore_local_ignore() {
@@ -166,7 +195,15 @@ jobs:
           if [ "${PUSH_AFTER}" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${PUSH_AFTER}^{commit}" 2>/dev/null; then
             echo "Push target commit is absent (e.g. branch deletion); skipping commit range scan."
           elif [ "${PUSH_BEFORE}" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
-            gitleaks git --ignore-gitleaks-allow --redact --no-banner --log-opts "--all" --verbose
+            # No predecessor to take config from: default rules and an
+            # empty ignore, never the pushed tree's own allowlist.
+            printf 'title = "gitleaks default rules"\n[extend]\nuseDefault = true\n' > "${RUNNER_TEMP}/gitleaks.toml"
+            : > "${RUNNER_TEMP}/.gitleaksignore"
+            if [ -e .gitleaksignore ] || [ -L .gitleaksignore ]; then
+              had_local_ignore=true
+              mv .gitleaksignore "${RUNNER_TEMP}/tree.gitleaksignore"
+            fi
+            gitleaks git --ignore-gitleaks-allow --redact --no-banner --config "${RUNNER_TEMP}/gitleaks.toml" --gitleaks-ignore-path "${RUNNER_TEMP}/.gitleaksignore" --log-opts "--all" --verbose
           else
             gitleaks git --ignore-gitleaks-allow --redact --no-banner "${config_args[@]}" --log-opts "${PUSH_BEFORE}..${PUSH_AFTER}" --verbose
           fi

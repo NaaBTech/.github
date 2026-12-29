@@ -16,3 +16,14 @@
 *.ico binary
 *.pdf binary
 *.zip binary
+*.webp binary
+*.avif binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.mp4 binary
+*.gz binary
+*.tar binary
+*.xz binary
+*.7z binary

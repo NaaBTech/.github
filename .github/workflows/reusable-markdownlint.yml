@@ -86,8 +86,27 @@ jobs:
             # on, not a silent fall-back to default rules.
             echo "::error::markdownlint configuration not found: ${LINT_CONFIG}"
             exit 1
+          else
+            # No config: pass an explicit empty one so markdownlint-cli
+            # does not auto-discover a tree config -- a JavaScript config
+            # in the pull request would otherwise execute in this job.
+            printf '{}\n' > "${RUNNER_TEMP}/markdownlint-empty.json"
+            args+=(--config "${RUNNER_TEMP}/markdownlint-empty.json")
           fi
-          read -r -a globs <<< "${LINT_GLOB}"
+          # An explicit empty ignore file stops a tree .markdownlintignore
+          # from hiding files from the lint. Callers that need exclusions
+          # encode them in the glob input instead.
+          : > "${RUNNER_TEMP}/markdownlint-empty.ignore"
+          args+=(--ignore-path "${RUNNER_TEMP}/markdownlint-empty.ignore")
+          # One glob per line, or space-separated on one line; read would
+          # otherwise drop every line after the first.
+          globs=()
+          while IFS= read -r line; do
+            read -r -a parts <<< "${line}"
+            if [ "${#parts[@]}" -gt 0 ]; then
+              globs+=("${parts[@]}")
+            fi
+          done <<< "${LINT_GLOB}"
           if [ "${#globs[@]}" -eq 0 ]; then
             echo "::error::glob must not be empty."
             exit 1
