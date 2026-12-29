@@ -54,15 +54,62 @@ PATH_OUTSIDE = "outside the repository"
 # --------------------------------------------------------------------------
 
 
+KNOWN_SCHEMA_DIALECTS = {
+    "http://json-schema.org/draft-04/schema#",
+    "http://json-schema.org/draft-06/schema#",
+    "http://json-schema.org/draft-07/schema#",
+    "https://json-schema.org/draft/2019-09/schema",
+    "https://json-schema.org/draft/2020-12/schema",
+}
+
+
 def schema_validator(schema):
     """Return the validator class for a schema's declared JSON Schema dialect.
 
-    Falls back to Draft 7 when the schema does not declare a dialect.
+    Falls back to Draft 7 when the schema does not declare a dialect. An
+    unknown dialect fails closed: silently downgrading it would ignore
+    keywords the validator does not understand and accept anything.
     """
+    if isinstance(schema, dict):
+        dialect = schema.get("$schema")
+        if dialect is not None and dialect not in KNOWN_SCHEMA_DIALECTS:
+            raise ValueError(f"unknown JSON Schema dialect {dialect!r}")
     try:
         return validator_for(schema)
-    except Exception:  # noqa: BLE001 - an unknown dialect must not stop the run
+    except Exception:  # noqa: BLE001 - validator_for raises on odd $schema values
         return Draft7Validator
+
+
+def external_ref_errors(schema):
+    """Report $ref values that would resolve outside the schema document.
+
+    The vendored schemas must be self-contained: a file:// or https://
+    $ref would make validation read a local file or fetch a URL, which
+    the module docstring promises never happens. Only fragment refs
+    ('#...') are allowed. The walk is iterative and cycle-safe.
+    """
+    errors = []
+    seen = set()
+    stack = [schema]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            ref = node.get("$ref")
+            if isinstance(ref, str) and not ref.startswith("#"):
+                errors.append(
+                    f"schema $ref {ref!r} resolves outside the schema "
+                    "document; vendored schemas must be self-contained"
+                )
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            stack.extend(node)
+    return errors
 
 
 def _broken_symlink_component(path):
@@ -131,12 +178,30 @@ def load_schema(root, relative):
         raise SystemExit(f"schema {relative} cannot be used: it is {status}")
     if not os.path.isfile(resolved):
         raise SystemExit(f"schema {relative} cannot be used: it is not a regular file")
+    def reject_duplicate_keys(pairs):
+        mapping = {}
+        for key, value in pairs:
+            if key in mapping:
+                raise ValueError(f"duplicate key {key!r}")
+            mapping[key] = value
+        return mapping
+
+    def reject_constant(value):
+        raise ValueError(f"non-JSON constant {value!r}")
+
     try:
         # utf-8-sig also tolerates a byte-order mark, which some editors add.
         with open(resolved, encoding="utf-8-sig") as handle:
-            schema = json.load(handle)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+            schema = json.load(
+                handle,
+                object_pairs_hook=reject_duplicate_keys,
+                parse_constant=reject_constant,
+            )
+    except (OSError, UnicodeDecodeError, RecursionError, ValueError) as exc:
         raise SystemExit(f"schema {relative} could not be read as JSON: {exc}") from exc
+    ref_errors = external_ref_errors(schema)
+    if ref_errors:
+        raise SystemExit(f"schema {relative}: " + "; ".join(ref_errors))
     try:
         schema_validator(schema).check_schema(schema)
     except Exception as exc:  # noqa: BLE001
@@ -189,6 +254,61 @@ def provenance_errors(root):
         },
     }
     errors = []
+    # Pin the provenance metadata itself, not only the hashes: rewriting
+    # the recorded source to another origin must fail, not pass because
+    # the (also rewritten) hash still matches the file.
+    expected_top = {
+        "source": "https://www.schemastore.org/",
+        "upstream_repository": "https://github.com/SchemaStore/schemastore",
+        "upstream_license": "Apache-2.0",
+    }
+    allowed_top = set(expected_top) | {
+        "retrieved_utc", "upstream_license_note", "modification_notice",
+        "schemas", "third_party",
+    }
+    if set(provenance) - allowed_top:
+        errors.append(
+            "schemas/PROVENANCE.json: unexpected top-level keys "
+            f"{sorted(set(provenance) - allowed_top)}"
+        )
+    for meta_key, meta_value in expected_top.items():
+        if provenance.get(meta_key) != meta_value:
+            errors.append(
+                f"schemas/PROVENANCE.json: {meta_key}="
+                f"{provenance.get(meta_key)!r}, expected {meta_value!r}; "
+                "provenance metadata is pinned"
+            )
+    expected_meta = {
+        ("schemas", "github-issue-forms.json"): {
+            "upstream_url": "https://www.schemastore.org/github-issue-forms.json",
+            "upstream_repository_path": "src/schemas/json/github-issue-forms.json",
+            "patched": True,
+            "derived": False,
+        },
+        ("schemas", "github-issue-config.json"): {
+            "upstream_url": "https://www.schemastore.org/github-issue-config.json",
+            "upstream_repository_path": "src/schemas/json/github-issue-config.json",
+            "patched": False,
+            "derived": False,
+        },
+        ("schemas", "github-vulnerability-report-form.json"): {
+            "derived_from": "github-issue-forms.json",
+            "patched": False,
+            "derived": True,
+        },
+        ("third_party", "third-party/LICENSE-Apache-2.0.txt"): {
+            "upstream_url": (
+                "https://raw.githubusercontent.com/SchemaStore/schemastore/"
+                "master/LICENSE"
+            ),
+        },
+        ("third_party", "third-party/NOTICE-SchemaStore.txt"): {
+            "upstream_url": (
+                "https://raw.githubusercontent.com/SchemaStore/schemastore/"
+                "master/NOTICE"
+            ),
+        },
+    }
     for section in ("schemas", "third_party"):
         entries = provenance.get(section)
         if not isinstance(entries, dict) or not entries:
@@ -222,6 +342,13 @@ def provenance_errors(root):
                     "vendored_sha256 to verify against"
                 )
                 continue
+            for meta_key, meta_value in expected_meta.get((section, name), {}).items():
+                if meta.get(meta_key) != meta_value:
+                    errors.append(
+                        f"schemas/PROVENANCE.json: {section}/{name} records "
+                        f"{meta_key}={meta.get(meta_key)!r}, expected "
+                        f"{meta_value!r}; provenance metadata is pinned"
+                    )
             file_status, file_resolved = resolve_repository_path(root, relative)
             if file_status != PATH_OK or not os.path.isfile(file_resolved):
                 errors.append(
@@ -351,7 +478,7 @@ BOOLEAN_LIKE = {"y", "n", "yes", "no", "true", "false", "on", "off"}
 # the schema and must not count as the required input field either.
 INPUT_TYPES = {"checkboxes", "dropdown", "input", "textarea", "upload"}
 
-ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+ID_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 
 # Inline Markdown links are extracted by _inline_link_targets() below: a
 # scanner rather than a pattern, because link text may nest brackets and a
@@ -369,12 +496,30 @@ REFERENCE_LINK_PATTERN = re.compile(
 )
 
 # HTML links and images, whose targets are files in the repository too.
-# Quoted and unquoted attribute values are all accepted.
-HTML_LINK_PATTERN = re.compile(
-    r"<(?:a\b[^>]*?(?<![A-Za-z0-9_-])href|img\b[^>]*?(?<![A-Za-z0-9_-])src)"
-    r"\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+))",
+# Quoted and unquoted attribute values are all accepted. This is a
+# scanner, not a pattern: a lazy [^>]*? search rescans from every '<a'
+# opener, so a file of repeated '<a ' with no href is quadratic.
+_HTML_TAG_PATTERN = re.compile(r"<(a|img)(?=[\s/>])", re.IGNORECASE)
+_HTML_ATTR_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_-])(href|src)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+))",
     re.IGNORECASE,
 )
+
+
+def _html_link_targets(body):
+    """Return href/src targets of <a>/<img> tags in one forward pass."""
+    targets = []
+    for tag in _HTML_TAG_PATTERN.finditer(body):
+        wanted = "href" if tag.group(1).lower() == "a" else "src"
+        end = body.find(">", tag.end())
+        if end == -1:
+            break
+        for attr in _HTML_ATTR_PATTERN.finditer(body, tag.end(), end):
+            if attr.group(1).lower() == wanted:
+                raw = next(g for g in attr.groups()[1:] if g is not None)
+                targets.append(html.unescape(raw))
+                break
+    return targets
 
 # --------------------------------------------------------------------------
 # Helpers
@@ -410,10 +555,10 @@ def _construct_unique_mapping(loader, node, deep=False):
         in_explicit_section = index >= merged_count
         try:
             hash(key)
-            # (type, value): YAML 'true:' and '1:' are distinct keys even
-            # though Python considers True == 1.
-            seen_key = (type(key), key)
-            duplicate = in_explicit_section and seen_key in seen_explicit
+            # Python-equal keys of different types (true/1, 1/1.0, 0/false)
+            # collide in the mapping dict even though YAML spells them
+            # differently; the later one would silently overwrite.
+            duplicate = in_explicit_section and key in seen_explicit
         except TypeError as exc:
             # An unhashable key cannot be stored in a mapping. PyYAML raises a
             # bare TypeError for this; it is turned into a normal YAML error
@@ -432,7 +577,7 @@ def _construct_unique_mapping(loader, node, deep=False):
                 key_node.start_mark,
             )
         if in_explicit_section:
-            seen_explicit.add(seen_key)
+            seen_explicit.add(key)
         mapping[key] = loader.construct_object(value_node, deep=deep)
     return mapping
 
@@ -538,21 +683,28 @@ def boolean_key_errors(name, data):
     as well as its name.
     """
     errors = []
-
-    def walk(node, trail):
+    # Iterative: a deeply nested document must not exhaust the call stack.
+    stack = [(data, name)]
+    seen = set()
+    while stack:
+        node, trail = stack.pop()
         if isinstance(node, dict):
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
             for key in node:
                 if isinstance(key, bool) or (isinstance(key, str) and key in BOOLEAN_KEY_NAMES):
                     errors.append(
                         f"{trail}.{key!r}: key is parsed as a boolean by YAML "
                         "and is rejected by GitHub"
                     )
-                walk(node[key], f"{trail}.{key!r}")
+                stack.append((node[key], f"{trail}.{key!r}"))
         elif isinstance(node, list):
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
             for index, value in enumerate(node):
-                walk(value, f"{trail}[{index}]")
-
-    walk(data, name)
+                stack.append((value, f"{trail}[{index}]"))
     return errors
 
 
@@ -567,7 +719,9 @@ def normalize_labels(value):
     if isinstance(value, str):
         return [entry.strip() for entry in value.split(",") if entry.strip()]
     if isinstance(value, list):
-        return list(value)
+        return [
+            entry.strip() if isinstance(entry, str) else entry for entry in value
+        ]
     return None
 
 
@@ -636,7 +790,7 @@ def form_rule_errors(name, data, expected_labels=None):
                     f"{where}: id must be a string, got {type(item_id).__name__}"
                 )
             else:
-                if not ID_PATTERN.match(item_id):
+                if not ID_PATTERN.fullmatch(item_id):
                     errors.append(
                         f"{where}: id '{item_id}' may only contain letters, numbers, '-' and '_'"
                     )
@@ -716,18 +870,33 @@ def validate_form_document(name, data, schema, expected_labels=None):
 
 
 def _is_valid_contact_url(url):
-    """True when url is a whitespace-free http(s) URL with a host."""
-    if not url or any(char.isspace() or ord(char) < 0x20 for char in url):
+    """True when url is a plain https URL with a public-looking host.
+
+    Contact links are shown to every reporter in every repository, so
+    they must not carry credentials, a backslash (which some URL parsers
+    read as a path separator, changing the host), control or zero-width
+    characters, or a loopback/private literal host.
+    """
+    if not url or any(
+        char.isspace() or ord(char) < 0x20 or ord(char) == 0x7F for char in url
+    ):
+        return False
+    if "\\" in url or any(ord(char) > 0x7E for char in url):
         return False
     try:
         parts = urllib.parse.urlsplit(url)
-        # Accessing .port validates it: a non-numeric or out-of-range port
-        # raises ValueError, as does a malformed bracketed host.
         _port = parts.port
         hostname = parts.hostname
     except ValueError:
         return False
-    return parts.scheme.lower() in ("http", "https") and bool(hostname)
+    if parts.scheme.lower() != "https" or not hostname:
+        return False
+    if parts.username is not None or parts.password is not None:
+        return False
+    if hostname in ("localhost",) or hostname.endswith(".local"):
+        return False
+    # Reject IP-literal hosts entirely: contact links name a service.
+    return not (re.fullmatch(r"[0-9.]+", hostname) or ":" in hostname)
 
 
 def validate_config_document(name, data, schema):
@@ -748,8 +917,8 @@ def validate_config_document(name, data, schema):
                 url = link.get("url")
                 if isinstance(url, str) and not _is_valid_contact_url(url):
                     errors.append(
-                        f"{name}: contact_links[{index}]: url must be a valid http:// or "
-                        f"https:// URL (got '{url}')"
+                        f"{name}: contact_links[{index}]: url must be a valid "
+                        f"https:// URL without credentials (got '{url}')"
                     )
                 about = link.get("about")
                 if isinstance(about, str) and len(about) > 1024:
@@ -1155,6 +1324,9 @@ EXCLUDED_DIRECTORIES = {
 EXCLUDED_DIRECTORY_PREFIXES = (".staging-", ".naabtech-")
 
 
+MAX_REPO_FILES = 20_000
+
+
 def repo_files(root, suffixes=None):
     """Enumerate files for validation, rejecting anything outside the repository.
 
@@ -1171,8 +1343,15 @@ def repo_files(root, suffixes=None):
     """
     found = []
     rejected = []
+    # Sibling aliases to one directory are re-walked per path, so a DAG of
+    # symlinks enumerates exponentially many paths. Cap the total work:
+    # past the cap the inventory is reported as rejected, not hung on.
+    budget = [MAX_REPO_FILES]
+    capped = [False]
 
     def walk(directory, chain, display):
+        if capped[0]:
+            return
         real_dir = os.path.realpath(directory)
         if real_dir in chain:
             # A link back to a directory already being walked.
@@ -1180,9 +1359,14 @@ def repo_files(root, suffixes=None):
         chain = chain | {real_dir}
         try:
             entries = sorted(os.listdir(directory))
-        except OSError:
+        except OSError as exc:
+            rejected.append(
+                (display.replace(os.sep, "/") or ".", f"could not be listed: {exc}")
+            )
             return
         for name in entries:
+            if capped[0]:
+                return
             shown = os.path.join(display, name)
             relative = shown.replace(os.sep, "/")
             # Every candidate goes through the containment check, so a
@@ -1219,6 +1403,13 @@ def repo_files(root, suffixes=None):
             if suffixes is None or name.lower().endswith(
                 tuple(suffix.lower() for suffix in suffixes)
             ):
+                if budget[0] <= 0:
+                    rejected.append(
+                        (relative, "exceeds the repository file inventory cap")
+                    )
+                    capped[0] = True
+                    return
+                budget[0] -= 1
                 found.append((resolved, relative))
 
     walk(root, frozenset(), "")
@@ -1533,9 +1724,7 @@ def extract_link_targets(text):
             continue
         seen_labels.add(label)
         targets.append(match.group(2))
-    for match in HTML_LINK_PATTERN.finditer(body):
-        raw_target = next(group for group in match.groups() if group is not None)
-        targets.append(html.unescape(raw_target))
+    targets.extend(_html_link_targets(body))
     return targets
 
 
@@ -1553,7 +1742,13 @@ def split_link_target(target):
     if target.startswith("//"):
         # A protocol-relative URL points at another host, not at this repo.
         return None, None, None
-    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", target):
+    scheme = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):", target)
+    if scheme:
+        if len(scheme.group(1)) == 1 or scheme.group(1).lower() == "file":
+            # A Windows drive path or file: URL is a broken link on
+            # GitHub, not an external reference; surface it as a path
+            # that cannot exist in the repository.
+            return target, None, None
         # An absolute URL with a scheme, including mailto:.
         return None, None, None
     path, _, fragment = target.partition("#")
@@ -1603,6 +1798,66 @@ def resolve_within(root, relative):
     return canonical
 
 
+# Minimum content anchors for the inherited health files: existence alone
+# is not enough, because an emptied SECURITY.md still "exists" while
+# GitHub serves the blank page to every repository.
+HEALTH_FILE_ANCHORS = {
+    "LICENSE": ("Apache License",),
+    "SECURITY.md": ("vulnerab",),
+    "CODE_OF_CONDUCT.md": ("conduct",),
+    "CONTRIBUTING.md": ("contribut",),
+    "SUPPORT.md": ("support",),
+}
+
+
+def health_file_content_errors(root):
+    """Report required health files that are empty or lost their subject."""
+    errors = []
+    for name, anchors in HEALTH_FILE_ANCHORS.items():
+        status, resolved = resolve_repository_path(root, name)
+        if status != PATH_OK or not os.path.isfile(resolved):
+            continue
+        try:
+            with open(resolved, encoding="utf-8-sig") as handle:
+                text = handle.read()
+        except (OSError, UnicodeDecodeError) as exc:
+            errors.append(f"{name}: could not be read: {exc}")
+            continue
+        if not text.strip():
+            errors.append(f"{name}: the file is empty; GitHub would serve a blank page")
+            continue
+        lowered = text.lower()
+        for anchor in anchors:
+            if anchor.lower() not in lowered:
+                errors.append(
+                    f"{name}: does not mention {anchor!r}; the file may have "
+                    "lost its content"
+                )
+    return errors
+
+
+def case_collision_errors(root):
+    """Report paths that collide on case-insensitive filesystems.
+
+    README.md beside readme.md (or CONFIG.YML beside config.yml) cannot
+    be checked out on Windows or default macOS, and GitHub's template
+    lookup would be ambiguous.
+    """
+    files, _rejected = repo_files(root, None)
+    seen = {}
+    errors = []
+    for _path, name in files:
+        key = name.casefold()
+        if key in seen and seen[key] != name:
+            errors.append(
+                f"{name}: collides with {seen[key]} on case-insensitive "
+                "filesystems; rename one of them"
+            )
+        else:
+            seen.setdefault(key, name)
+    return errors
+
+
 def run_checks(root):
     """Run every check. Returns (errors, warnings)."""
     errors = []
@@ -1626,6 +1881,8 @@ def run_checks(root):
                 errors.append(f"required tooling file: {name} ({purpose}) {reason}")
 
     errors.extend(provenance_errors(root))
+    errors.extend(health_file_content_errors(root))
+    errors.extend(case_collision_errors(root))
 
     parsed = {}
     rejected = {}
@@ -1666,8 +1923,16 @@ def run_checks(root):
         )
     elif template_status == PATH_OK and os.path.isdir(template_dir):
         try:
+            listed = os.listdir(template_dir)
+            for legacy in sorted(listed):
+                if legacy.lower().endswith(".md"):
+                    errors.append(
+                        f".github/ISSUE_TEMPLATE/{legacy}: legacy Markdown "
+                        "issue templates bypass the form rules (including "
+                        "the expected-labels check); use a YAML form"
+                    )
             form_names = sorted(
-                name for name in os.listdir(template_dir)
+                name for name in listed
                 if name.lower().endswith((".yml", ".yaml")) and name.lower() != "config.yml"
             )
         except OSError as exc:

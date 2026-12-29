@@ -27,10 +27,6 @@ concurrency:
 jobs:
   sync:
     name: Sync labels
-    # Main only: dispatching from a branch would run that branch's
-    # scripts/sync_labels.py with the organization token in its
-    # environment. Label-script changes must land on main first.
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -38,6 +34,16 @@ jobs:
       issues: write
 
     steps:
+      # Main only: dispatching from a branch would run that branch's
+      # scripts/sync_labels.py with the organization token in its
+      # environment. Label-script changes must land on main first.
+      # Fail loudly instead of skipping green, which reads as success.
+      - name: Refuse non-main dispatch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Sync labels only from main; label-script changes must land on main first."
+          exit 1
+
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -58,7 +64,7 @@ jobs:
           # The token this workflow can use is scoped to this organization;
           # refuse any other owner here, before the script is invoked (the
           # script enforces the same rule itself).
-          if [[ ! "${TARGET_REPO}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+          if [[ ! "${TARGET_REPO}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${TARGET_REPO}" == */. ]] || [[ "${TARGET_REPO}" == */.. ]]; then
             echo "::error::Target repository must be in owner/name form."
             exit 1
           fi

@@ -9,7 +9,7 @@
 This repository holds the organization-wide resources for the [NaaB Tech](https://github.com/NaaBTech) GitHub organization:
 
 - The **organization profile** shown on [github.com/NaaBTech](https://github.com/NaaBTech).
-- **Default community health files** — contribution guidelines, code of conduct, security policy, support guidance, issue forms, and a pull request template that apply across the organization's repositories.
+- **Default community health files** — contribution guidelines, code of conduct, security policy, support guidance, issue forms, discussion forms, a private vulnerability report form, and a pull request template that apply across the organization's repositories.
 - The **repository layout** and conventions used for these files, so they stay consistent as the organization grows.
 
 Nothing here is product code. It is documentation, configuration, and the maintenance tooling that validates them, kept so that every NaaB Tech repository starts from the same baseline.
@@ -141,9 +141,9 @@ This repository is the organization's `.github` repository. GitHub serves the fi
 The rules are:
 
 1. A default applies only when the target repository does **not** define its own file of the same type. A repository's own file always wins.
-2. If a repository defines a valid `.github/ISSUE_TEMPLATE` folder of its own, **none** of the organization's default issue templates are used for that repository.
+2. If a repository defines any `.github/ISSUE_TEMPLATE` folder of its own — even one holding only a `config.yml` — **none** of the organization's default issue templates are used for that repository.
 3. Files that can live in more than one location are resolved in this order: the repository's `.github` folder, then the repository root, then the repository's `docs` folder.
-4. Defaults apply to the organization's repositories regardless of their visibility.
+4. Defaults apply to the organization's repositories regardless of their visibility. One caveat: GitHub enforces form `validations: required: true` only in **public** repositories, so in a private or internal repository the required fields in these forms (including the code-of-conduct checkbox) are advisory rather than blocking.
 5. **Defaults are not copied into the target repository.** They are served by GitHub when the page is requested. They do not appear in the target repository's Git history, in a clone, in a package, or in a download.
 
 A repository may therefore replace any default here with something more specific, and that is an intended use — not a deviation. Individual repositories are expected to define stricter rules where their technology, audience, or release process requires it.
@@ -171,7 +171,9 @@ Two things are therefore required for automatic labeling to work:
 1. **The label must exist in the destination repository** — and in this repository too, for the forms as they are used here. Label existence is a per-repository setting; the presence of the form files creates no labels anywhere.
 2. **New repositories need the labels up front.** Organization owners can configure default labels under **Organization Settings → Repository → General → Repository labels**. Default labels are included in **newly created repositories only** — adding, editing, or deleting an organization default label does not add, edit, or delete that label in existing repositories.
 
-Existing repositories in the organization therefore need `bug`, `enhancement`, and `question` created in them, or the forms will be submitted without a label. That is a repository-level action, performed by a maintainer of each repository (or automated with `scripts/sync_labels.py` — note that running `.github/workflows/sync-labels.yml` against another repository requires configuring an `ORG_LABELS_TOKEN` secret whose token can write labels in the target repositories (for a fine-grained personal access token: Issues: write, plus Metadata: read, on each target repository)). The checklist in [`REPOSITORY_ONBOARDING.md`](REPOSITORY_ONBOARDING.md) covers it.
+Existing repositories in the organization therefore need `bug`, `enhancement`, and `question` created in them, or the forms will be submitted without a label.
+
+The full standard label set that `scripts/sync_labels.py` creates is ten labels: `bug`, `enhancement`, `question`, `documentation`, `security`, `dependencies`, `major`, `breaking-change`, `minor`, and `patch`. The forms need the first three; `.github/labeler.yml` needs `documentation`, `dependencies`, and `security`; and `.github/release-drafter.yml` categorizes by `enhancement`, `bug`, `security`, `documentation`, and `dependencies` and resolves the next version from `major`/`breaking-change`, `minor`, and `patch`. A repository that creates only the three form labels gets a labeler that cannot apply its labels and release-draft categories that stay empty, so sync the whole set. That is a repository-level action, performed by a maintainer of each repository (or automated with `scripts/sync_labels.py` — note that running `.github/workflows/sync-labels.yml` against another repository requires configuring an `ORG_LABELS_TOKEN` secret whose token can write labels in the target repositories (for a fine-grained personal access token: Issues: write, plus Metadata: read, on each target repository)). The checklist in [`REPOSITORY_ONBOARDING.md`](REPOSITORY_ONBOARDING.md) covers it.
 
 ---
 
@@ -217,7 +219,7 @@ Copyright 2026 NaaB Tech. Changing this license requires the owners' approval an
 
 ## Security Baseline
 
-The organization defaults are scanned for committed secrets on every pull request, with [gitleaks](https://github.com/gitleaks/gitleaks) pinned to one version and its checksum verified. The configuration is in [`.gitleaks.toml`](.gitleaks.toml), which excludes only `.git` metadata: a path allowlist for `node_modules/`, virtual environments, or `.env*.local` would also exempt committed content under those paths. Every scan also passes `--ignore-gitleaks-allow`, so an inline suppression comment in the tree under review cannot silence its own finding; false positives belong in the reviewed `.gitleaksignore` of the base commit.
+The organization defaults are scanned for committed secrets on every pull request, with [gitleaks](https://github.com/gitleaks/gitleaks) pinned to one version and its checksum verified. The configuration is in [`.gitleaks.toml`](.gitleaks.toml), which excludes only `.git` metadata: a path allowlist for `node_modules/`, virtual environments, or `.env*.local` would also exempt committed content under those paths. Every scan also passes `--ignore-gitleaks-allow`, so an inline suppression comment in the tree under review cannot silence its own finding; false positives belong in the reviewed `.gitleaksignore` of the base commit. No `.gitleaksignore` exists yet; creating one also means adding it to the layout tree above, or validation fails.
 
 Three documents in [`drafts/`](drafts) record organization-level reviews and proposals. The organization profile proposal has been approved and published to `profile/README.md`; the remaining two do not change the security policy:
 
@@ -237,7 +239,7 @@ Three documents in [`drafts/`](drafts) record organization-level reviews and pro
 - **No unapproved legal commitments.** Safe-harbor provisions, immunity, indemnification, response-time guarantees, and bug bounty terms are business and legal decisions. They require the organization owners' approval and, where appropriate, legal review before they are written into these files.
 - **Repository-specific rules win.** A default must stay general enough to apply across different technologies. Anything that only makes sense for one repository belongs in that repository.
 - **Change discipline.** Changes to these files follow the conventions in [`CONTRIBUTING.md`](CONTRIBUTING.md), including the branch naming and commit message conventions described there.
-- **Validate before merging.** The `Validate documentation` workflow checks secret scanning (`gitleaks`), YAML syntax, GitHub Actions workflows (`actionlint`), spelling, the Python scripts, the GitHub form schemas, required file naming, internal links, Markdown formatting (`markdownlint`), and the layout tree in this file on every pull request. The validation itself reads only files in this repository, so a third-party website outage cannot fail a documentation change. Installing the tooling still needs access to the Python and npm package registries, so a registry outage can prevent the workflow from completing setup. Run the local subset of the same checks (Python 3.13 exactly — the hash closure in `requirements-docs.txt` is complete for 3.13 — and Node.js 22, the version CI uses, are required; CI additionally runs the pinned `gitleaks` secret scans and `actionlint` — see [`validate-docs.yml`](.github/workflows/validate-docs.yml) — which are not reproduced below):
+- **Validate before merging.** The `Validate documentation` workflow checks secret scanning (`gitleaks`), YAML syntax, GitHub Actions workflows (`actionlint`), spelling, the Python scripts, the GitHub form schemas, required file naming, internal links, Markdown formatting (`markdownlint`), and the layout tree in this file on every pull request. The validation itself reads only files in this repository, so a third-party website outage cannot fail a documentation change. Installing the tooling still needs access to the Python and npm package registries, so a registry outage can prevent the workflow from completing setup. Run the local subset of the same checks (Python 3.13 exactly — the hash closure in `requirements-docs.txt` is complete for 3.13 — and Node.js 22, the version CI uses, are required (package.json engines allow newer Node locally, but CI parity is 22); CI additionally runs the pinned `gitleaks` secret scans and `actionlint` — see [`validate-docs.yml`](.github/workflows/validate-docs.yml) — which are not reproduced below):
 
   ```bash
   python -m pip install --require-hashes --requirement requirements-docs.txt
@@ -250,7 +252,7 @@ Three documents in [`drafts/`](drafts) record organization-level reviews and pro
   npx --no-install markdownlint --config .markdownlint.json "**/*.md"
   ```
 
-  The Python dependencies are pinned in `requirements-docs.txt` and the Node dependency tree is pinned in `package-lock.json`, so a local run and the CI run use the same versions. The [pre-commit](.pre-commit-config.yaml) hooks run a smaller subset of these checks (whitespace, YAML/JSON syntax, spelling, `ruff`, and `yamllint`) on each commit after installing the `pre-commit` framework separately (`python -m pip install pre-commit==4.7.0` or `pipx install pre-commit==4.7.0`; it is deliberately not part of `requirements-docs.txt`, because every hook version is pinned by `rev` in `.pre-commit-config.yaml`) and running `pre-commit install`; passing hooks is not a substitute for the full local commands above or for CI.
+  The Python dependencies are pinned in `requirements-docs.txt` and the Node dependency tree is pinned in `package-lock.json`, so a local run and the CI run use the same versions. The [pre-commit](.pre-commit-config.yaml) hooks run a smaller subset of these checks (whitespace, YAML/JSON syntax, spelling, `ruff`, and `yamllint`) on each commit after installing the `pre-commit` framework separately (`python -m pip install pre-commit==4.7.0` or `pipx install pre-commit==4.7.0`; it is deliberately not part of `requirements-docs.txt`, because every hook version is pinned by `rev` in `.pre-commit-config.yaml`; the framework pin itself is bumped by hand, as Dependabot does not see it) and running `pre-commit install`; passing hooks is not a substitute for the full local commands above or for CI.
 
 ---
 

@@ -37,9 +37,9 @@ body:
     id: proposal
     attributes:
       label: Proposed solution
-      description: How you would expect this to work. An outline is enough — you do not need to specify an implementation.
+      description: Optional. How you would expect this to work, if you have a shape in mind. The problem above is what matters; a request stays valid even if the implementation ends up different.
     validations:
-      required: true
+      required: false
 
   - type: textarea
     id: alternatives

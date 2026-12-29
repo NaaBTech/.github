@@ -18,13 +18,21 @@ on:
         default: 1200
       required-checks:
         description: >-
-          Comma-separated check-run names that must each be present with a
-          'success' conclusion before merging (a skipped or never-created check does
-          not count). When set, the explicit polling path is always used instead of
-          GitHub native auto-merge. Leaving it empty fails closed -- the merge job
-          refuses to merge -- unless allow-no-required-checks is explicitly set:
-          without named required checks, one fast trivial check could satisfy the
-          generic gate before the real checks are even created.
+          Check-run names that must each be present with a 'success'
+          conclusion before merging (a skipped or never-created check does
+          not count). Separate names with commas, or put one name per line
+          (YAML block form) -- the line form is required when a check name
+          itself contains a comma, as multi-dimension matrix jobs do
+          (for example 'test (ubuntu-latest, 22)'). Names are the full
+          check-run names exactly as GitHub reports them, including the
+          caller-job prefix for reusable workflows ('gitleaks / Gitleaks
+          scan', not 'Gitleaks scan'), and only checks from the
+          github-actions app can satisfy them. When set, the explicit
+          polling path is always used instead of GitHub native auto-merge.
+          Leaving it empty fails closed -- the merge job refuses to merge --
+          unless allow-no-required-checks is explicitly set: without named
+          required checks, one fast trivial check could satisfy the generic
+          gate before the real checks are even created.
         required: false
         type: string
         default: ''
@@ -128,6 +136,7 @@ jobs:
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           PR_DRAFT: ${{ github.event.pull_request.draft }}
           UPDATE_TYPE: ${{ steps.dependabot.outputs.update-type }}
+          UPDATED_DEPENDENCIES_JSON: ${{ steps.dependabot.outputs.updated-dependencies-json }}
           ALLOWED_AUTOMATION_BRANCH: ${{ inputs.allowed-automation-branch }}
           ALLOWED_BASE_BRANCH: ${{ inputs.allowed-base-branch }}
           REQUIRED_CHECKS: ${{ inputs.required-checks }}
@@ -162,14 +171,31 @@ jobs:
           fi
           # Missing or failed Dependabot metadata (UPDATE_TYPE empty) leaves
           # a Dependabot PR ineligible here, so the queue is revoked.
+          # A minor update of a 0.x dependency may break (semver makes no
+          # compatibility promise before 1.0), so it is not eligible either;
+          # unverifiable metadata fails closed for minors.
+          zero_x_minor=false
+          if [ "${UPDATE_TYPE}" = "version-update:semver-minor" ]; then
+            if ! printf '%s' "${UPDATED_DEPENDENCIES_JSON}" | jq -e '
+              type == "array" and length > 0 and
+              all(.[]; (."previous-version" // "") | test("^[1-9][0-9]*\\."))
+            ' >/dev/null 2>&1; then
+              zero_x_minor=true
+            fi
+          fi
           eligible=false
           if [ "${PR_DRAFT}" != "true" ]; then
             if [ "${PR_AUTHOR}" = "dependabot[bot]" ]; then
               case "${PR_HEAD_REF}" in
                 dependabot/*)
                   case "${UPDATE_TYPE}" in
-                    version-update:semver-patch|version-update:semver-minor)
+                    version-update:semver-patch)
                       eligible=true
+                      ;;
+                    version-update:semver-minor)
+                      if [ "${zero_x_minor}" != "true" ]; then
+                        eligible=true
+                      fi
                       ;;
                   esac
                   ;;
@@ -189,7 +215,8 @@ jobs:
               eligible=false
             fi
           fi
-          if [ "${eligible}" = "true" ] && [ "${ALLOW_NATIVE}" = "true" ] && [ -z "${REQUIRED_CHECKS}" ] && [ "${ALLOW_NO_REQUIRED}" = "true" ]; then
+          required_named=$(printf '%s' "${REQUIRED_CHECKS}" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -c . || true)
+          if [ "${eligible}" = "true" ] && [ "${ALLOW_NATIVE}" = "true" ] && [ "${required_named}" -eq 0 ] && [ "${ALLOW_NO_REQUIRED}" = "true" ]; then
             echo "Native auto-merge stays queued on PR #${PR_NUMBER}: this run is eligible to queue it."
             exit 0
           fi
@@ -247,6 +274,7 @@ jobs:
         env:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           UPDATE_TYPE: ${{ steps.dependabot.outputs.update-type }}
+          UPDATED_DEPENDENCIES_JSON: ${{ steps.dependabot.outputs.updated-dependencies-json }}
           REQUIRED_CHECKS: ${{ inputs.required-checks }}
           ALLOW_NO_REQUIRED: ${{ inputs.allow-no-required-checks }}
         run: |
@@ -265,8 +293,21 @@ jobs:
           fi
           if [ "${PR_AUTHOR}" = "dependabot[bot]" ]; then
             case "${UPDATE_TYPE}" in
-              version-update:semver-patch|version-update:semver-minor)
+              version-update:semver-patch)
                 echo "eligible=true" >> "$GITHUB_OUTPUT"
+                ;;
+              version-update:semver-minor)
+                # A 0.x minor may break: semver promises no compatibility
+                # before 1.0. Unverifiable previous versions fail closed.
+                if printf '%s' "${UPDATED_DEPENDENCIES_JSON}" | jq -e '
+                  type == "array" and length > 0 and
+                  all(.[]; (."previous-version" // "") | test("^[1-9][0-9]*\\."))
+                ' >/dev/null 2>&1; then
+                  echo "eligible=true" >> "$GITHUB_OUTPUT"
+                else
+                  echo "Skipping minor update with a 0.x or unverifiable previous version; manual review required."
+                  echo "eligible=false" >> "$GITHUB_OUTPUT"
+                fi
                 ;;
               *)
                 echo "Skipping Dependabot update type '${UPDATE_TYPE:-unknown}'; manual review required."
@@ -397,7 +438,8 @@ jobs:
           # required status checks in branch protection it would merge
           # immediately, before any check has run. The default path is the
           # explicit polling merge below, with the head SHA pinned.
-          if [ "${allow_auto}" = "true" ] && [ "${ALLOW_NATIVE_AUTO_MERGE}" = "true" ] && [ -z "${REQUIRED_CHECKS}" ] && [ "${ALLOW_NO_REQUIRED}" = "true" ]; then
+          required_named=$(printf '%s' "${REQUIRED_CHECKS}" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -c . || true)
+          if [ "${allow_auto}" = "true" ] && [ "${ALLOW_NATIVE_AUTO_MERGE}" = "true" ] && [ "${required_named}" -eq 0 ] && [ "${ALLOW_NO_REQUIRED}" = "true" ]; then
             err_file="${RUNNER_TEMP:-/tmp}/auto_merge.err"
             # --match-head-commit pins the queue to the vetted head: if the
             # head moves after eligibility was verified, GitHub refuses to
@@ -414,7 +456,7 @@ jobs:
             fi
             auto_err=$(tr '\n' ' ' < "${err_file}" 2>/dev/null || true)
             echo "Native auto-merge not queued (${auto_err:-unknown reason}); waiting for CI checks before merging."
-          elif [ "${allow_auto}" = "true" ] && [ -n "${REQUIRED_CHECKS}" ]; then
+          elif [ "${allow_auto}" = "true" ] && [ "${required_named}" -gt 0 ]; then
             echo "Required checks are configured; waiting for them explicitly instead of relying on native auto-merge."
           elif [ "${allow_auto}" = "true" ]; then
             echo "Native auto-merge shortcut is disabled (allow-native-auto-merge is false); waiting for checks explicitly before merging."
@@ -438,6 +480,7 @@ jobs:
           deadline=$(( $(date +%s) + wait_secs ))
           self_job_name="Auto-merge verified bot PR"
           revoke_job_name="Revoke stale native auto-merge"
+          self_run_id="${GITHUB_RUN_ID:-}"
           sleep 15
 
           # Transient API failures are retried inside each helper. A fetch
@@ -461,16 +504,25 @@ jobs:
             local result=""
             while [ "${attempt}" -lt 3 ]; do
               if result=$(gh api --paginate "repos/${REPO}/commits/${HEAD_SHA}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null |
-                jq -s -c --arg self "${self_job_name}" --arg revoke "${revoke_job_name}" '
+                jq -s -c --arg self "${self_job_name}" --arg revoke "${revoke_job_name}" --arg run "${self_run_id}" '
                   (sort_by([.name, (.app.slug // ""), (.check_suite.id // 0), .id])
                    | group_by([.name, (.app.slug // ""), (.check_suite.id // 0)])
                    | map(last)
                    | map(select(
+                       # Exclude only the jobs of this workflow run, identified
+                       # by the run id in the check details URL: a job in
+                       # another workflow that merely shares the name (or
+                       # ends with it) must not hide its failure. The name
+                       # test is only a fallback when no details URL exists.
                        ((.app.slug // "") != "github-actions") or (
-                         .name != $self and
-                         (.name | endswith(" / " + $self) | not) and
-                         .name != $revoke and
-                         (.name | endswith(" / " + $revoke) | not)
+                         if ((.details_url // "") != "" and $run != "") then
+                           ((.details_url | test("/actions/runs/" + $run + "(/|$)")) | not)
+                         else
+                           .name != $self and
+                           (.name | endswith(" / " + $self) | not) and
+                           .name != $revoke and
+                           (.name | endswith(" / " + $revoke) | not)
+                         end
                        )
                      )))
                 '); then
@@ -511,13 +563,23 @@ jobs:
           # conditionally-skipped security check never ran.
           required_checks_satisfied() {
             local runs_json="$1"
-            [ -z "${REQUIRED_CHECKS}" ] && return 0
             local required_name
             local required_names=()
-            local old_ifs="${IFS}"
-            IFS=','
-            read -ra required_names <<< "${REQUIRED_CHECKS}"
-            IFS="${old_ifs}"
+            # One name per line (block form) keeps commas inside a name,
+            # as multi-dimension matrix jobs produce; the comma-separated
+            # form is kept for compatibility. A value containing a newline
+            # is parsed line by line only, never comma-split.
+            if [[ "${REQUIRED_CHECKS}" == *$'\n'* ]]; then
+              while IFS= read -r required_name; do
+                required_name=$(printf '%s' "${required_name}" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+                [ -n "${required_name}" ] && required_names+=("${required_name}")
+              done <<< "${REQUIRED_CHECKS}"
+            else
+              local old_ifs="${IFS}"
+              IFS=','
+              read -ra required_names <<< "${REQUIRED_CHECKS}"
+              IFS="${old_ifs}"
+            fi
             for required_name in "${required_names[@]}"; do
               required_name=$(printf '%s' "${required_name}" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
               [ -z "${required_name}" ] && continue
@@ -570,8 +632,11 @@ jobs:
             # included), not only the waiting loop that follows it.
             if [ "$(date +%s)" -ge "${deadline}" ]; then
               echo "Timed out waiting for checks on PR #${PR_NUMBER} after ${WAIT_TIMEOUT}s."
-              if [ -n "${REQUIRED_CHECKS}" ] && ! required_checks_satisfied "${non_self}"; then
+              if [ "${required_named}" -gt 0 ] && ! required_checks_satisfied "${non_self}"; then
                 echo "Required check(s) never completed successfully: ${REQUIRED_CHECKS}"
+                echo "Check runs observed on ${HEAD_SHA} (name [app] status/conclusion):"
+                printf '%s' "${non_self}" | jq -r '.[] | "  - \(.name) [\(.app.slug // "?")] \(.status)/\(.conclusion // "-")"'
+                echo "Required names must match exactly, including any caller-job prefix, and come from the github-actions app."
               fi
               exit 1
             fi
@@ -643,8 +708,11 @@ jobs:
 
             if [ "$(date +%s)" -ge "${deadline}" ]; then
               echo "Timed out waiting for checks on PR #${PR_NUMBER} after ${WAIT_TIMEOUT}s."
-              if [ -n "${REQUIRED_CHECKS}" ] && ! required_checks_satisfied "${non_self}"; then
+              if [ "${required_named}" -gt 0 ] && ! required_checks_satisfied "${non_self}"; then
                 echo "Required check(s) never completed successfully: ${REQUIRED_CHECKS}"
+                echo "Check runs observed on ${HEAD_SHA} (name [app] status/conclusion):"
+                printf '%s' "${non_self}" | jq -r '.[] | "  - \(.name) [\(.app.slug // "?")] \(.status)/\(.conclusion // "-")"'
+                echo "Required names must match exactly, including any caller-job prefix, and come from the github-actions app."
               fi
               exit 1
             fi
