@@ -215,7 +215,7 @@ jobs:
               eligible=false
             fi
           fi
-          required_named=$(printf '%s' "${REQUIRED_CHECKS}" | tr ',\n' '\n\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -c . || true)
+          required_named=$(printf '%s' "${REQUIRED_CHECKS}" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -c . || true)
           if [ "${eligible}" = "true" ] && [ "${ALLOW_NATIVE}" = "true" ] && [ "${required_named}" -eq 0 ] && [ "${ALLOW_NO_REQUIRED}" = "true" ]; then
             echo "Native auto-merge stays queued on PR #${PR_NUMBER}: this run is eligible to queue it."
             exit 0
@@ -285,7 +285,7 @@ jobs:
           # Normalize first: a whitespace- or comma-only value names no
           # checks and must fail closed exactly like an empty one,
           # otherwise a caller typo silently re-enables the fail-open.
-          required_count=$(printf '%s' "${REQUIRED_CHECKS}" | tr ',\n' '\n\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -c . || true)
+          required_count=$(printf '%s' "${REQUIRED_CHECKS}" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -c . || true)
           if [ "${required_count}" -eq 0 ] && [ "${ALLOW_NO_REQUIRED}" != "true" ]; then
             echo "eligible=false" >> "$GITHUB_OUTPUT"
             echo "::error::required-checks is empty. Name the check runs that must succeed, or set allow-no-required-checks: true to accept the generic gate explicitly."
@@ -438,7 +438,7 @@ jobs:
           # required status checks in branch protection it would merge
           # immediately, before any check has run. The default path is the
           # explicit polling merge below, with the head SHA pinned.
-          required_named=$(printf '%s' "${REQUIRED_CHECKS}" | tr ',\n' '\n\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -c . || true)
+          required_named=$(printf '%s' "${REQUIRED_CHECKS}" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -c . || true)
           if [ "${allow_auto}" = "true" ] && [ "${ALLOW_NATIVE_AUTO_MERGE}" = "true" ] && [ "${required_named}" -eq 0 ] && [ "${ALLOW_NO_REQUIRED}" = "true" ]; then
             err_file="${RUNNER_TEMP:-/tmp}/auto_merge.err"
             # --match-head-commit pins the queue to the vetted head: if the
