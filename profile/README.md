@@ -19,10 +19,8 @@ NaaB Tech is a technology company delivering solutions across IT, software engin
 Maturity labels are evidence-based: **Stable** is reserved for a published
 project with verified real-world use and a compatibility commitment; no
 project is labeled Stable yet. **Beta** is usable and tested, while
-**Alpha / Draft** is not ready to rely on in production. **Lab / Paused**
-projects keep a consistent foundation but have no active development, and a
-**side project** sits outside the company's core offering with minimal
-maintenance only.
+**Alpha / Draft** is not ready to rely on in production. A **side project**
+sits outside the company's core offering with minimal maintenance only.
 
 ### Security & Technical
 
@@ -31,30 +29,18 @@ maintenance only.
 | [NaaB Tools](https://github.com/NaaBTech/naab-tools) | Beta | Browser-based security and developer utilities ([naabtools.ir](https://naabtools.ir)) |
 | [NaaB Gate](https://github.com/NaaBTech/naab-gate) | Beta | Web application firewall rules for Apache and Nginx |
 | [NaaB SysCheck](https://github.com/NaaBTech/naab-syscheck) | Beta | System and security posture checker |
-| [NaaB AI WP Manager](https://github.com/NaaBTech/naab-ai-wp-manager) | Beta | WordPress management with human-approved AI actions |
-| [NaaB Security Checklist](https://github.com/NaaBTech/naab-security-checklist) | Alpha / Draft | Cybersecurity checklist knowledge base |
-| [NaaB Security Verification](https://github.com/NaaBTech/naab-security-verification) | Alpha / Draft | Security verification service tooling and validation |
+| [NaaB Security Checklist](https://github.com/NaaBTech/naab-security-checklist) | Alpha / Draft | Cybersecurity checklist knowledge base ([live site](https://naabtech.github.io/naab-security-checklist/)) |
 | [NaaB Skills](https://github.com/NaaBTech/naab-skills) | Beta | Agent skills for secure engineering workflows |
-| [NaaB Brand Kit](https://github.com/NaaBTech/naab-brand-kit) | Beta (internal) | Visual identity, logos and design tokens for NaaB brands |
 | [NaaB Tech Coming Soon](https://github.com/NaaBTech/naab-coming-soon) | Maintenance | Temporary holding page until the full NaaB Tech site launches |
 
-### Lab, Paused & Side Projects
+### Side Projects
 
-These projects are not part of the company's core offering and are not a
-focus of active development.
+These projects are not part of the company's core offering and receive
+minimal maintenance only.
 
 | Project | Status | What it is |
 |---|---|---|
-| [NaaB Gaming](https://github.com/NaaBTech/naab-gaming) | Lab / Paused (Alpha / Draft) | Esports clan website (English / Persian); no active development |
-| [NaaB Arena](https://github.com/NaaBTech/naab-arena) | Lab / Paused (Alpha / Draft) | Tournament platform; no active development |
 | [NaaB Smurf](https://github.com/NaaBTech/naab-smurf) | Beta (side project) | Dota 2 draft workbench; outside the core offering, minimal maintenance |
-
-### Archived
-
-| Project | Status | Note |
-|---|---|---|
-| [NaaB Tweaks](https://github.com/NaaBTech/naab-tweaks) | Archived (2026-12-29) | Frozen; no maintenance, support or security fixes |
-| [Old Website](https://github.com/NaaBTech/old-website) | Archived (2026-12-29) | Previous corporate website, kept for reference only |
 
 ## How We Work
 

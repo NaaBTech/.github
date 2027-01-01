@@ -542,7 +542,11 @@ jobs:
           # the head SHA pinned: GitHub native auto-merge is never
           # queued, because without required status checks in branch
           # protection it would merge before any check has run.
-          required_named=$(printf '%s' "${REQUIRED_CHECKS}" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -c . || true)
+          if [[ "${REQUIRED_CHECKS}" == *$'\n'* ]]; then
+            required_named=$(printf '%s\n' "${REQUIRED_CHECKS}" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -c . || true)
+          else
+            required_named=$(printf '%s' "${REQUIRED_CHECKS}" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -c . || true)
+          fi
           echo "Waiting for the ${required_named} named required check(s) and every other check on the head commit before merging PR #${PR_NUMBER}."
 
           wait_secs="${WAIT_TIMEOUT%%.*}"

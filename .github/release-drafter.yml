@@ -1,6 +1,9 @@
-# VERSION at the repository root is the source of truth for the release
-# version and tag. Release Drafter only drafts notes; set the draft name
-# and tag to v<VERSION> before publishing. Do not let labels resolve it.
+# This `.github` repository itself has no `VERSION` file; this config
+# documents the organization convention for repositories that maintain a
+# `VERSION` file at the repository root as the source of truth for the
+# release version and tag. Release Drafter only drafts notes; set the
+# draft name and tag to v<VERSION> before publishing. Do not let labels
+# resolve it.
 name-template: 'Next release — set from VERSION'
 tag-template: 'v0.0.0-set-from-VERSION'
 categories:
