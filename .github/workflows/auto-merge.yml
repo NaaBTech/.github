@@ -36,7 +36,10 @@ jobs:
       checks: read
     uses: ./.github/workflows/reusable-auto-merge.yml
     with:
-      # Both checks must be present and successful -- not merely absent or
+      # Policy: patch/minor Dependabot updates only (never major, never a
+      # 0.x minor; github-actions only when SHA-pinned in the diff), and
+      # only after the required checks below are green. Every named
+      # check must be present and successful -- not merely absent or
       # skipped -- before a Dependabot PR merges in this repository. These
       # are the check-run names emitted by validate-docs.yml and codeql.yml
       # (the latter includes the matrix language suffix).

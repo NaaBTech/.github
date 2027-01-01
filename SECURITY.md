@@ -66,10 +66,8 @@ Reference: [Creating a custom security configuration](https://docs.github.com/en
 
 If private reporting is not available for the repository in question:
 
-- Email **[info@naabtech.ir](mailto:info@naabtech.ir)** with the subject line `Security report — <repository>`. State clearly in the subject line that the message is a security report, so it is routed to the maintainers rather than treated as a general inquiry.
-- For issues affecting several repositories, email **[info@naabtech.ir](mailto:info@naabtech.ir)** and name every affected repository; the organization page itself has no contact mechanism.
-
-> **Open item.** `info@naabtech.ir` is NaaB Tech's published general contact address. It is not a dedicated security mailbox, and it is not a continuously monitored security intake channel. A dedicated security address would route reports more reliably and should be designated once that mailbox exists and is staffed. Until then, mark the message clearly so that it reaches the maintainers rather than being treated as a general inquiry, and avoid putting sensitive detail in the subject line.
+- Email **[security@naabtech.ir](mailto:security@naabtech.ir)**, NaaB Tech's dedicated security contact address, with the subject line `Security report — <repository>`. Avoid putting sensitive detail in the subject line.
+- For issues affecting several repositories, email **[security@naabtech.ir](mailto:security@naabtech.ir)** and name every affected repository; the organization page itself has no contact mechanism.
 
 ### What to include
 
@@ -123,7 +121,7 @@ The goal is a fix that is available before the details are public.
 
 **NaaB Tech asks that the details of a vulnerability are not made public until a disclosure timeline has been agreed.** This is a request for coordination, not a legal claim about what a reporter is required to do. Publishing a proof of concept prematurely exposes every user of the affected software and hands attackers a ready-made tool, which is why the request is made.
 
-If you believe a coordinated timeline is not being honored, contact the organization through the [official website](https://naabtech.ir) or [info@naabtech.ir](mailto:info@naabtech.ir) and ask for escalation.
+If you believe a coordinated timeline is not being honored, email [security@naabtech.ir](mailto:security@naabtech.ir) and ask for escalation.
 
 ---
 
@@ -145,7 +143,7 @@ Key points:
 - **Testing live systems requires explicit written authorization from the owner of the system.** A verbal assurance, a public bug bounty listing, or the existence of this policy is not authorization.
 - **Authorization must be specific.** It should name the assets in scope, the window during which testing is permitted, the techniques allowed, and the contact point for unexpected results. An authorization for one system says nothing about any other.
 - **Customer systems require the customer's authorization.** NaaB Tech operating or maintaining a system for a customer does not make NaaB Tech the owner of that system for testing purposes.
-- **If authorization is unclear, do not proceed.** Treat the activity as not permitted until the owner confirms it in writing. Questions can be sent to [info@naabtech.ir](mailto:info@naabtech.ir).
+- **If authorization is unclear, do not proceed.** Treat the activity as not permitted until the owner confirms it in writing. Questions can be sent to [security@naabtech.ir](mailto:security@naabtech.ir).
 
 ### Rules of engagement
 

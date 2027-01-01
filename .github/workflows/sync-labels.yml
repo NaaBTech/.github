@@ -29,9 +29,12 @@ jobs:
     name: Sync labels
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Protected environment: the scoped token secret exists only here,
+    # so a run cannot read it until the environment protection rules
+    # (required reviewer + main-branch deployment branch) pass.
+    environment: labels-sync
     permissions:
       contents: read
-      issues: write
 
     steps:
       # Main only: dispatching from a branch would run that branch's
@@ -58,7 +61,7 @@ jobs:
         env:
           TARGET_REPO: ${{ inputs.repo }}
           DRY_RUN: ${{ inputs.dry_run }}
-          GITHUB_TOKEN: ${{ secrets.ORG_LABELS_TOKEN || secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.LABELS_SYNC_TOKEN }}
         run: |
           set -euo pipefail
           # The token this workflow can use is scoped to this organization;
@@ -71,6 +74,12 @@ jobs:
           target_owner=$(printf '%s' "${TARGET_REPO%%/*}" | tr '[:upper:]' '[:lower:]')
           if [ "${target_owner}" != "naabtech" ]; then
             echo "::error::Refusing to sync labels outside the NaaBTech organization: ${TARGET_REPO}"
+            exit 1
+          fi
+          # Fail closed: never fall back to the workflow GITHUB_TOKEN,
+          # which cannot write labels in other repositories anyway.
+          if [ "${DRY_RUN}" != "true" ] && [ -z "${GITHUB_TOKEN}" ]; then
+            echo "::error::LABELS_SYNC_TOKEN environment secret is missing; see REPOSITORY_ONBOARDING.md (Sync labels setup)."
             exit 1
           fi
           args=(--repo "${TARGET_REPO}")

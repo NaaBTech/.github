@@ -1,45 +1,30 @@
-name-template: 'v$RESOLVED_VERSION'
-tag-template: 'v$RESOLVED_VERSION'
+# This `.github` repository itself has no `VERSION` file; this config
+# documents the organization convention for repositories that maintain a
+# `VERSION` file at the repository root as the source of truth for the
+# release version and tag. Release Drafter only drafts notes; set the
+# draft name and tag to v<VERSION> before publishing. Do not let labels
+# resolve it.
+name-template: 'Next release — set from VERSION'
+tag-template: 'v0.0.0-set-from-VERSION'
 categories:
   - title: '🚀 Features & Improvements'
-    semver-increment: minor
     when:
       labels:
         - 'enhancement'
   - title: '🐛 Bug Fixes'
-    semver-increment: patch
     when:
       labels:
         - 'bug'
   - title: '🔒 Security Hardening'
-    semver-increment: patch
     when:
       label: 'security'
   - title: '📝 Documentation'
-    semver-increment: patch
     when:
       labels:
         - 'documentation'
   - title: '📦 Dependencies & Tooling'
-    semver-increment: patch
     when:
       label: 'dependencies'
-  - type: 'version-resolver'
-    semver-increment: 'major'
-    when:
-      labels:
-        - 'major'
-        - 'breaking-change'
-  - type: 'version-resolver'
-    semver-increment: 'minor'
-    when:
-      label: 'minor'
-  - type: 'version-resolver'
-    semver-increment: 'patch'
-    when:
-      label: 'patch'
-  - type: 'version-resolver'
-    semver-increment: 'patch'
   # At most one category may omit `when`; it receives every change that no
   # labeled category above matched, so unlabelled merges still appear in
   # the draft release notes instead of vanishing from them.
