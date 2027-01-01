@@ -120,12 +120,14 @@ jobs:
             exit 1
           fi
           # Sorted names keep the manifest byte-stable for the same inputs.
-          # Exclude SHA256SUMS itself: the redirect below creates it before
-          # find runs, so without the exclusion it would hash itself.
-          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' \
+          # Stage in RUNNER_TEMP so the output file is never created in the
+          # directory being scanned (also satisfies shellcheck SC2094).
+          tmp_sums="${RUNNER_TEMP}/SHA256SUMS"
+          find . -maxdepth 1 -type f -printf '%f\n' \
             | LC_ALL=C sort \
             | while IFS= read -r file; do sha256sum -- "${file}"; done \
-            > SHA256SUMS
+            > "${tmp_sums}"
+          mv "${tmp_sums}" SHA256SUMS
           sha256sum -c SHA256SUMS
           {
             echo "### SHA256SUMS"
