@@ -1,4 +1,10 @@
-# NaaB Tech — Organization Resources
+<!-- markdownlint-disable-next-line MD041 -->
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="profile/assets/brand/naab-tech-logo-dark.svg">
+    <img src="profile/assets/brand/naab-tech-logo-light.svg" alt="NaaB Tech — Organization Resources" width="520">
+  </picture>
+</p>
 
 [![Validate documentation](https://github.com/NaaBTech/.github/actions/workflows/validate-docs.yml/badge.svg?branch=main)](https://github.com/NaaBTech/.github/actions/workflows/validate-docs.yml)
 [![CodeQL](https://github.com/NaaBTech/.github/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/NaaBTech/.github/actions/workflows/codeql.yml)
@@ -47,6 +53,10 @@ Nothing here is product code. It is documentation, configuration, and the mainte
 
 ```text
 profile/
+├── assets/
+│   └── brand/
+│       ├── naab-tech-logo-dark.svg        # Organization dark-theme logo (reserved trademark)
+│       └── naab-tech-logo-light.svg       # Organization light-theme logo (reserved trademark)
 └── README.md                              # Organization profile
 .github/
 ├── CODEOWNERS                             # Default code owner (@whoismh11)
@@ -218,7 +228,7 @@ Anything not on this list must be confirmed with the organization owners before 
 
 GitHub does not use an organization's `.github` repository as the source of a default license for other projects, so each software project needs its own license. That is a separate matter from licensing the contents of *this* repository — its documentation, the Python scripts, and the vendored schemas.
 
-- **The contents of this repository are licensed under Apache-2.0.** That covers the documentation, the Python scripts, the workflows, and the tool configuration, so that the organization defaults can be adopted and adapted in any repository, including proprietary ones. The one carve-out is `CODE_OF_CONDUCT.md`, which is adapted from the Contributor Covenant v2.1 under CC BY 4.0, with the attribution in the file itself.
+- **The contents of this repository are licensed under Apache-2.0.** That covers the documentation, the Python scripts, the workflows, and the tool configuration, so that the organization defaults can be adopted and adapted in any repository, including proprietary ones. Two carve-outs apply: `CODE_OF_CONDUCT.md` is adapted from the Contributor Covenant v2.1 under CC BY 4.0 (with attribution in the file itself), and the brand logo SVGs under `profile/assets/brand/` are proprietary NaaB Tech marks (all rights reserved; unmodified display only — see [`TRADEMARK.md`](TRADEMARK.md)).
 - **The vendored schemas are a separate matter and are already covered.** The two schemas taken from [SchemaStore](https://github.com/SchemaStore/schemastore) are redistributed under that repository's **Apache-2.0** license, with the license text at [`schemas/third-party/LICENSE-Apache-2.0.txt`](schemas/third-party/LICENSE-Apache-2.0.txt) and the upstream notice at [`schemas/third-party/NOTICE-SchemaStore.txt`](schemas/third-party/NOTICE-SchemaStore.txt). The modified schema carries a notice stating what was changed, and the derived schema is identified as a derived work. See [`schemas/README.md`](schemas/README.md) and `schemas/PROVENANCE.json`.
 - **The upstream NOTICE is reproduced unchanged.** Apache-2.0 section 4(d) requires it to be redistributed as received, so it is never edited.
 

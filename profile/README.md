@@ -1,4 +1,10 @@
-# NaaB Tech
+<!-- markdownlint-disable-next-line MD041 -->
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/naab-tech-logo-dark.svg">
+    <img src="assets/brand/naab-tech-logo-light.svg" alt="NaaB Tech" width="520">
+  </picture>
+</p>
 
 <div align="center">
 
@@ -25,7 +31,7 @@ sits outside the company's core offering with minimal maintenance only.
 ### Security & Technical
 
 | Project | Status | What it is |
-|---|---|---|
+| --- | --- | --- |
 | [NaaB Tools](https://github.com/NaaBTech/naab-tools) | Beta | Browser-based security and developer utilities ([naabtools.ir](https://naabtools.ir)) |
 | [NaaB Gate](https://github.com/NaaBTech/naab-gate) | Beta | Web application firewall rules for Apache and Nginx |
 | [NaaB SysCheck](https://github.com/NaaBTech/naab-syscheck) | Beta | System and security posture checker |
@@ -39,7 +45,7 @@ These projects are not part of the company's core offering and receive
 minimal maintenance only.
 
 | Project | Status | What it is |
-|---|---|---|
+| --- | --- | --- |
 | [NaaB Smurf](https://github.com/NaaBTech/naab-smurf) | Beta (side project) | Dota 2 draft workbench; outside the core offering, minimal maintenance |
 
 ## How We Work
