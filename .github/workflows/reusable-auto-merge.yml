@@ -1,5 +1,17 @@
 name: Reusable Safe Auto-Merge
 
+# Auto-merge policy (safest maximal): a Dependabot PR merges only when
+# every dependency in it is a patch or minor update, no minor update
+# crosses from a 0.x version, github-actions updates are pinned to a
+# full commit SHA in the PR diff, all caller-named required checks are
+# present and successful (and no other check or commit status is
+# pending or failed), and the Dependabot metadata is complete and
+# consistent. Major updates, 0.x minors, tag-pinned actions, and
+# missing or unverifiable metadata never auto-merge; they wait for a
+# maintainer. GitHub native auto-merge is never queued by this
+# workflow, and any native queue found on a bot PR is revoked, so a
+# merge can only happen through the explicit check-verified path below.
+
 on:
   workflow_call:
     inputs:
@@ -17,7 +29,7 @@ on:
         type: number
         default: 1200
       required-checks:
-        description: >-
+        description: >
           Check-run names that must each be present with a 'success'
           conclusion before merging (a skipped or never-created check does
           not count). Separate names with commas, or put one name per line
@@ -27,32 +39,32 @@ on:
           check-run names exactly as GitHub reports them, including the
           caller-job prefix for reusable workflows ('gitleaks / Gitleaks
           scan', not 'Gitleaks scan'), and only checks from the
-          github-actions app can satisfy them. When set, the explicit
-          polling path is always used instead of GitHub native auto-merge.
-          Leaving it empty fails closed -- the merge job refuses to merge --
-          unless allow-no-required-checks is explicitly set: without named
-          required checks, one fast trivial check could satisfy the generic
-          gate before the real checks are even created.
+          github-actions app can satisfy them. This input is mandatory:
+          leaving it empty fails closed and nothing merges, because
+          without named required checks one fast trivial check could
+          satisfy a generic gate before the real checks are even created.
         required: false
         type: string
         default: ''
       allow-no-required-checks:
-        description: >-
-          Explicit opt-in to merging without named required-checks. Off by
-          default. With this on and required-checks empty, the generic gate
-          merges once every check run that exists has completed without
-          failing and at least one succeeded; skipped and neutral checks do
-          not block, and a check that was never created cannot block either.
+        description: >
+          Deprecated and ignored. Earlier versions let a caller opt in to
+          merging without named required-checks; the current policy
+          requires named required checks to be green before any merge,
+          so this input no longer has any effect. It is kept only so
+          existing callers that still pass it do not break.
         required: false
         type: boolean
         default: false
       allow-native-auto-merge:
-        description: >-
-          Whether GitHub native auto-merge may be queued instead of the explicit
-          polling merge below. Off by default, and only reachable with
-          allow-no-required-checks also on. Warning: with both on and no
-          required status checks in branch protection, GitHub merges as soon
-          as the queue is enabled, without waiting for any check to run.
+        description: >
+          Deprecated and ignored. GitHub native auto-merge is never
+          queued by this workflow, because a queued request merges
+          under branch-protection rules alone -- immediately, when no
+          required status checks are configured -- instead of after
+          this workflow verifies the required checks itself. Any native
+          queue found on a bot PR is revoked. Kept only so existing
+          callers that still pass it do not break.
         required: false
         type: boolean
         default: false
@@ -92,15 +104,17 @@ jobs:
 
   # A queued GitHub native auto-merge request survives new pushes, actor
   # changes, and this workflow's own eligibility gates, and then merges
-  # under branch-protection rules alone. This job runs first and revokes
-  # any queued request unless this very run is eligible to queue native
-  # auto-merge (opted in, patch/minor, correct bot branch, default base).
-  # Its condition deliberately omits the actor and draft gates of the merge
-  # job: a maintainer push, a reopen, or an undraft must not leave a stale
-  # queue alive merely because the merge job was skipped. When this job is
-  # skipped, the merge job's own condition is necessarily false as well
-  # (fork, or a non-bot author), so the needs ordering cannot skip a merge
-  # that would otherwise have run.
+  # under branch-protection rules alone -- immediately, when branch
+  # protection names no required status checks. This workflow never
+  # queues native auto-merge itself, so any queue found on a bot PR is
+  # stale or manual and is revoked unconditionally; a merge may only
+  # happen through the explicit check-verified polling path below. This
+  # job runs first, and its condition deliberately omits the actor and
+  # draft gates of the merge job: a maintainer push, a reopen, or an
+  # undraft must not leave a stale queue alive merely because the merge
+  # job was skipped. When this job is skipped, the merge job's own
+  # condition is necessarily false as well (fork, or a non-bot author),
+  # so the needs ordering cannot skip a merge that would otherwise run.
   revoke-stale-auto-merge:
     name: Revoke stale native auto-merge
     runs-on: ubuntu-latest
@@ -117,31 +131,11 @@ jobs:
         github.event.pull_request.user.login == 'github-actions[bot]'
       )
     steps:
-      - name: Fetch Dependabot metadata
-        id: dependabot
-        continue-on-error: true
-        if: github.event.pull_request.user.login == 'dependabot[bot]'
-        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98  # v3.1.0
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Revoke queued native auto-merge unless this run may queue it
-        if: always()
+      - name: Revoke any queued native auto-merge
         env:
           GH_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN || secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
-          PR_DRAFT: ${{ github.event.pull_request.draft }}
-          UPDATE_TYPE: ${{ steps.dependabot.outputs.update-type }}
-          UPDATED_DEPENDENCIES_JSON: ${{ steps.dependabot.outputs.updated-dependencies-json }}
-          ALLOWED_AUTOMATION_BRANCH: ${{ inputs.allowed-automation-branch }}
-          ALLOWED_BASE_BRANCH: ${{ inputs.allowed-base-branch }}
-          REQUIRED_CHECKS: ${{ inputs.required-checks }}
-          ALLOW_NATIVE: ${{ inputs.allow-native-auto-merge }}
-          ALLOW_NO_REQUIRED: ${{ inputs.allow-no-required-checks }}
         run: |
           set -euo pipefail
           queue_state() {
@@ -169,58 +163,7 @@ jobs:
             echo "::error::Could not determine whether native auto-merge is queued on PR #${PR_NUMBER}; refusing to continue."
             exit 1
           fi
-          # Missing or failed Dependabot metadata (UPDATE_TYPE empty) leaves
-          # a Dependabot PR ineligible here, so the queue is revoked.
-          # A minor update of a 0.x dependency may break (semver makes no
-          # compatibility promise before 1.0), so it is not eligible either;
-          # unverifiable metadata fails closed for minors.
-          zero_x_minor=false
-          if [ "${UPDATE_TYPE}" = "version-update:semver-minor" ]; then
-            if ! printf '%s' "${UPDATED_DEPENDENCIES_JSON}" | jq -e '
-              type == "array" and length > 0 and
-              all(.[]; (."previous-version" // "") | test("^[1-9][0-9]*\\."))
-            ' >/dev/null 2>&1; then
-              zero_x_minor=true
-            fi
-          fi
-          eligible=false
-          if [ "${PR_DRAFT}" != "true" ]; then
-            if [ "${PR_AUTHOR}" = "dependabot[bot]" ]; then
-              case "${PR_HEAD_REF}" in
-                dependabot/*)
-                  case "${UPDATE_TYPE}" in
-                    version-update:semver-patch)
-                      eligible=true
-                      ;;
-                    version-update:semver-minor)
-                      if [ "${zero_x_minor}" != "true" ]; then
-                        eligible=true
-                      fi
-                      ;;
-                  esac
-                  ;;
-              esac
-            elif [ -n "${ALLOWED_AUTOMATION_BRANCH}" ] && \
-                 [ "${PR_AUTHOR}" = "github-actions[bot]" ] && \
-                 [ "${PR_HEAD_REF}" = "${ALLOWED_AUTOMATION_BRANCH}" ]; then
-              eligible=true
-            fi
-          fi
-          if [ "${eligible}" = "true" ]; then
-            expected_base="${ALLOWED_BASE_BRANCH}"
-            if [ -z "${expected_base}" ]; then
-              expected_base=$(gh api "repos/${REPO}" --jq '.default_branch // ""' 2>/dev/null || echo "")
-            fi
-            if [ -z "${expected_base}" ] || [ "${PR_BASE_REF}" != "${expected_base}" ]; then
-              eligible=false
-            fi
-          fi
-          required_named=$(printf '%s' "${REQUIRED_CHECKS}" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -c . || true)
-          if [ "${eligible}" = "true" ] && [ "${ALLOW_NATIVE}" = "true" ] && [ "${required_named}" -eq 0 ] && [ "${ALLOW_NO_REQUIRED}" = "true" ]; then
-            echo "Native auto-merge stays queued on PR #${PR_NUMBER}: this run is eligible to queue it."
-            exit 0
-          fi
-          echo "Revoking queued native auto-merge on PR #${PR_NUMBER} (eligible=${eligible}, allow-native-auto-merge=${ALLOW_NATIVE})."
+          echo "Revoking queued native auto-merge on PR #${PR_NUMBER}: this workflow merges only through its explicit check-verified path."
           if gh pr merge "${PR_NUMBER}" --repo "${REPO}" --disable-auto; then
             echo "Disabled native auto-merge on PR #${PR_NUMBER}."
           else
@@ -272,56 +215,220 @@ jobs:
       - name: Verify update eligibility
         id: gate
         env:
+          GH_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN || secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           UPDATE_TYPE: ${{ steps.dependabot.outputs.update-type }}
           UPDATED_DEPENDENCIES_JSON: ${{ steps.dependabot.outputs.updated-dependencies-json }}
           REQUIRED_CHECKS: ${{ inputs.required-checks }}
           ALLOW_NO_REQUIRED: ${{ inputs.allow-no-required-checks }}
+          ALLOW_NATIVE: ${{ inputs.allow-native-auto-merge }}
         run: |
-          set -euo pipefail
-          # Fail closed on a caller that named no required checks and did
-          # not explicitly opt out: the generic gate alone can merge on
-          # the first trivial success, before the real checks exist.
-          # Normalize first: a whitespace- or comma-only value names no
-          # checks and must fail closed exactly like an empty one,
-          # otherwise a caller typo silently re-enables the fail-open.
-          required_count=$(printf '%s' "${REQUIRED_CHECKS}" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -c . || true)
-          if [ "${required_count}" -eq 0 ] && [ "${ALLOW_NO_REQUIRED}" != "true" ]; then
-            echo "eligible=false" >> "$GITHUB_OUTPUT"
-            echo "::error::required-checks is empty. Name the check runs that must succeed, or set allow-no-required-checks: true to accept the generic gate explicitly."
-            exit 1
-          fi
-          if [ "${PR_AUTHOR}" = "dependabot[bot]" ]; then
-            case "${UPDATE_TYPE}" in
-              version-update:semver-patch)
-                echo "eligible=true" >> "$GITHUB_OUTPUT"
-                ;;
-              version-update:semver-minor)
-                # A 0.x minor may break: semver promises no compatibility
-                # before 1.0. Unverifiable previous versions fail closed.
-                if printf '%s' "${UPDATED_DEPENDENCIES_JSON}" | jq -e '
-                  type == "array" and length > 0 and
-                  all(.[]; (."previous-version" // "") | test("^[1-9][0-9]*\\."))
-                ' >/dev/null 2>&1; then
-                  echo "eligible=true" >> "$GITHUB_OUTPUT"
-                else
-                  echo "Skipping minor update with a 0.x or unverifiable previous version; manual review required."
-                  echo "eligible=false" >> "$GITHUB_OUTPUT"
-                fi
-                ;;
-              *)
-                echo "Skipping Dependabot update type '${UPDATE_TYPE:-unknown}'; manual review required."
-                echo "eligible=false" >> "$GITHUB_OUTPUT"
-                ;;
-            esac
-          else
-            echo "eligible=true" >> "$GITHUB_OUTPUT"
-          fi
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
 
-      # Native auto-merge stays enabled across pushes once queued, so an
-      # update that was eligible for one head must not inherit it for the
-      # next. Re-earn eligibility per head: revoke any queued auto-merge
-      # whenever the gate says no.
+          PATCH = "version-update:semver-patch"
+          MINOR = "version-update:semver-minor"
+          VERSION_RE = re.compile(
+              r"^v?(\d+)\.(\d+)(?:\.(\d+))?(?:\.\d+)*(?:[-+].*)?$"
+          )
+          PINNED_USES_RE = re.compile(
+              r"^(?:[^@\s]+@[0-9a-f]{40}|docker://[^@\s]+@sha256:[0-9a-f]{64})$"
+          )
+          USES_RE = re.compile(r"\buses:\s*[\"']?([^\s\"']+)")
+
+
+          def emit(eligible):
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                  fh.write(f"eligible={'true' if eligible else 'false'}\n")
+
+
+          def refuse(reason):
+              # Ineligible is not a workflow failure: the PR simply waits
+              # for a maintainer, and the stale-queue step below still runs.
+              print(f"Not auto-merging: {reason}; manual review required.")
+              emit(False)
+              sys.exit(0)
+
+
+          def required_names(raw):
+              parts = raw.splitlines() if "\n" in raw else raw.split(",")
+              return [part.strip() for part in parts if part.strip()]
+
+
+          # Named required checks are mandatory. Without them, one fast
+          # trivial check could satisfy a generic gate before the real
+          # checks are even created, so an empty value is a caller
+          # configuration error and fails the run closed.
+          if not required_names(os.environ.get("REQUIRED_CHECKS", "")):
+              emit(False)
+              print(
+                  "::error::required-checks is empty. Name the check runs "
+                  "that must succeed before merging; auto-merge without "
+                  "named required checks is not permitted."
+              )
+              sys.exit(1)
+          for name in ("ALLOW_NO_REQUIRED", "ALLOW_NATIVE"):
+              if os.environ.get(name) == "true":
+                  print(
+                      f"::warning::{name} is deprecated and ignored; named "
+                      "required checks and the explicit polling merge "
+                      "always apply."
+                  )
+
+          if os.environ.get("PR_AUTHOR") != "dependabot[bot]":
+              # The allowed-automation-branch path: eligibility is the
+              # branch/author gate in the job condition plus the required
+              # checks verified by the merge step.
+              emit(True)
+              sys.exit(0)
+
+          # Fail closed on missing or inconsistent Dependabot metadata.
+          # fetch-metadata reports the highest update type at the top
+          # level and one entry per dependency (grouped PRs included);
+          # every entry must independently be a patch or minor update
+          # with complete, version-consistent metadata.
+          if os.environ.get("UPDATE_TYPE") not in (PATCH, MINOR):
+              refuse(
+                  "Dependabot update type "
+                  f"'{os.environ.get('UPDATE_TYPE') or 'unknown'}' is not "
+                  "patch or minor"
+              )
+          try:
+              dependencies = json.loads(
+                  os.environ.get("UPDATED_DEPENDENCIES_JSON") or ""
+              )
+          except (json.JSONDecodeError, TypeError):
+              refuse("updated-dependencies-json is missing or unparsable")
+          if not isinstance(dependencies, list) or not dependencies:
+              refuse("updated-dependencies-json names no dependencies")
+
+
+          def field(entry, *names):
+              for name in names:
+                  value = entry.get(name)
+                  if isinstance(value, str) and value.strip():
+                      return value.strip()
+              return ""
+
+
+          def parse_version(value):
+              match = VERSION_RE.match(value)
+              if not match:
+                  return None
+              return tuple(int(part or 0) for part in match.groups())
+
+
+          actions_dependencies = []
+          for entry in dependencies:
+              if not isinstance(entry, dict):
+                  refuse("a dependency entry is not an object")
+              # fetch-metadata emits camelCase keys; accept the kebab-case
+              # spellings too so a metadata format change fails neither
+              # open nor silently shut for every minor update.
+              name = field(entry, "dependencyName", "dependency-name")
+              ecosystem = field(entry, "packageEcosystem", "package-ecosystem")
+              update_type = field(entry, "updateType", "update-type")
+              previous = field(entry, "prevVersion", "previous-version")
+              new = field(entry, "newVersion", "new-version")
+              if not all((name, ecosystem, update_type, previous, new)):
+                  refuse(f"incomplete metadata for '{name or 'a dependency'}'")
+              if update_type not in (PATCH, MINOR):
+                  refuse(f"'{name}' is a {update_type} update, not patch/minor")
+              prev_core = parse_version(previous)
+              new_core = parse_version(new)
+              if prev_core is None or new_core is None:
+                  refuse(f"'{name}' has an unverifiable version change")
+              if update_type == PATCH:
+                  if prev_core[:2] != new_core[:2] or new_core <= prev_core:
+                      refuse(
+                          f"'{name}' {previous} -> {new} is not a patch change"
+                      )
+              else:
+                  # A 0.x minor may break: semver promises no
+                  # compatibility before 1.0, so it never auto-merges.
+                  if prev_core[0] < 1:
+                      refuse(f"'{name}' is a 0.x minor update ({previous})")
+                  if new_core[0] != prev_core[0] or new_core[1] <= prev_core[1]:
+                      refuse(
+                          f"'{name}' {previous} -> {new} is not a minor change"
+                      )
+              if ecosystem in ("github_actions", "github-actions"):
+                  actions_dependencies.append(name)
+
+          if actions_dependencies:
+              # github-actions updates auto-merge only when the PR diff
+              # pins every added 'uses:' reference to a full commit SHA
+              # (a movable tag could be repointed after review). Any
+              # unverifiable diff fails closed.
+              result = subprocess.run(
+                  [
+                      "gh", "api", "--paginate",
+                      f"repos/{os.environ['REPO']}/pulls/"
+                      f"{os.environ['PR_NUMBER']}/files?per_page=100",
+                      "--jq", ".[] | {filename: .filename, patch: .patch}",
+                  ],
+                  capture_output=True, text=True, timeout=120, check=False,
+              )
+              if result.returncode != 0:
+                  refuse("could not read the PR diff to verify SHA pinning")
+              files = []
+              decoder = json.JSONDecoder()
+              payload = result.stdout.strip()
+              while payload:
+                  try:
+                      item, index = decoder.raw_decode(payload)
+                  except json.JSONDecodeError:
+                      refuse("the PR diff response was unparsable")
+                  files.append(item)
+                  payload = payload[index:].strip()
+              added_uses = []
+              for changed in files:
+                  patch = changed.get("patch")
+                  if not isinstance(patch, str):
+                      refuse(
+                          "no diff available for "
+                          f"'{changed.get('filename', 'a changed file')}'"
+                      )
+                  for line in patch.splitlines():
+                      if line.startswith("+") and not line.startswith("+++"):
+                          match = USES_RE.search(line)
+                          if match:
+                              added_uses.append(match.group(1))
+              if not added_uses:
+                  refuse("no added 'uses:' line verifies the actions update")
+              for value in added_uses:
+                  if not PINNED_USES_RE.match(value):
+                      refuse(f"'uses: {value}' is not pinned to a full SHA")
+              pinned_refs = [value.rsplit("@", 1)[0] for value in added_uses]
+              for name in actions_dependencies:
+                  if not any(
+                      ref == name or ref.startswith(name + "/")
+                      for ref in pinned_refs
+                  ):
+                      refuse(f"no SHA-pinned 'uses:' line updates '{name}'")
+              print(
+                  "Verified SHA-pinned actions update(s): "
+                  + ", ".join(actions_dependencies)
+              )
+
+          print(
+              "Eligible Dependabot update: "
+              + ", ".join(
+                  field(entry, "dependencyName", "dependency-name")
+                  for entry in dependencies
+              )
+          )
+          emit(True)
+          PY
+
+      # Belt and braces behind the revoke job: if the gate says no, make
+      # sure no native auto-merge queue survives on this PR either.
       - name: Disable stale native auto-merge
         if: steps.gate.outputs.eligible != 'true'
         env:
@@ -352,8 +459,6 @@ jobs:
           ALLOWED_AUTOMATION_BRANCH: ${{ inputs.allowed-automation-branch }}
           ALLOWED_BASE_BRANCH: ${{ inputs.allowed-base-branch }}
           REQUIRED_CHECKS: ${{ inputs.required-checks }}
-          ALLOW_NATIVE_AUTO_MERGE: ${{ inputs.allow-native-auto-merge }}
-          ALLOW_NO_REQUIRED: ${{ inputs.allow-no-required-checks }}
           REPO: ${{ github.repository }}
           WAIT_TIMEOUT: ${{ inputs.wait-timeout-seconds }}
         run: |
@@ -406,7 +511,6 @@ jobs:
             exit 1
           fi
 
-          allow_auto=$(printf '%s' "${repo_meta}" | jq -r '.allow_auto_merge // false')
           # Note: jq's '//' treats false like null, so '(.allow_squash_merge
           # // true)' would be true even when squash is disabled and would
           # make the merge/rebase branches unreachable. Compare explicitly.
@@ -434,35 +538,12 @@ jobs:
           fi
           merge_method="${merge_flag#--}"
 
-          # Native auto-merge is queued only on explicit opt-in: without
-          # required status checks in branch protection it would merge
-          # immediately, before any check has run. The default path is the
-          # explicit polling merge below, with the head SHA pinned.
+          # The merge is always the explicit polling merge below, with
+          # the head SHA pinned: GitHub native auto-merge is never
+          # queued, because without required status checks in branch
+          # protection it would merge before any check has run.
           required_named=$(printf '%s' "${REQUIRED_CHECKS}" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -c . || true)
-          if [ "${allow_auto}" = "true" ] && [ "${ALLOW_NATIVE_AUTO_MERGE}" = "true" ] && [ "${required_named}" -eq 0 ] && [ "${ALLOW_NO_REQUIRED}" = "true" ]; then
-            err_file="${RUNNER_TEMP:-/tmp}/auto_merge.err"
-            # --match-head-commit pins the queue to the vetted head: if the
-            # head moves after eligibility was verified, GitHub refuses to
-            # queue instead of merging unvetted commits later.
-            # Keep a persistent automation branch, as the polling path
-            # does; --delete-branch would remove it on merge.
-            delete_flag=(--delete-branch)
-            if [ -n "${ALLOWED_AUTOMATION_BRANCH}" ] && [ "${pr_head_ref}" = "${ALLOWED_AUTOMATION_BRANCH}" ]; then
-              delete_flag=()
-            fi
-            if gh pr merge "${PR_NUMBER}" --repo "${REPO}" --auto "${merge_flag}" ${delete_flag[@]+"${delete_flag[@]}"} --match-head-commit "${HEAD_SHA}" 2>"${err_file}"; then
-              echo "Enabled GitHub native auto-merge (${merge_flag}) on PR #${PR_NUMBER}."
-              exit 0
-            fi
-            auto_err=$(tr '\n' ' ' < "${err_file}" 2>/dev/null || true)
-            echo "Native auto-merge not queued (${auto_err:-unknown reason}); waiting for CI checks before merging."
-          elif [ "${allow_auto}" = "true" ] && [ "${required_named}" -gt 0 ]; then
-            echo "Required checks are configured; waiting for them explicitly instead of relying on native auto-merge."
-          elif [ "${allow_auto}" = "true" ]; then
-            echo "Native auto-merge shortcut is disabled (allow-native-auto-merge is false); waiting for checks explicitly before merging."
-          else
-            echo "Native auto-merge disabled on repository; waiting up to ${WAIT_TIMEOUT}s for all CI checks."
-          fi
+          echo "Waiting for the ${required_named} named required check(s) and every other check on the head commit before merging PR #${PR_NUMBER}."
 
           wait_secs="${WAIT_TIMEOUT%%.*}"
           if ! [[ "${wait_secs}" =~ ^[0-9]+$ ]] || [ "${#wait_secs}" -gt 4 ]; then

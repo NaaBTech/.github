@@ -276,6 +276,9 @@ jobs:
       - name: Check the validator's own tests
         run: python scripts/test_validate_docs.py
 
+      - name: Check the auto-merge policy tests
+        run: python scripts/test_auto_merge_policy.py
+
       - name: Check file naming, form schema, and internal links
         run: python scripts/validate_docs.py .
 

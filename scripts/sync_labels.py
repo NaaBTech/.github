@@ -105,6 +105,16 @@ STANDARD_LABELS = [
         "description": "Backward-compatible feature; the next release is a minor version bump.",
     },
     {
+        "name": "good first issue",
+        "color": "7057ff",
+        "description": "Scoped, well-described issue suitable for a first contribution.",
+    },
+    {
+        "name": "help wanted",
+        "color": "008672",
+        "description": "Maintainers welcome outside help on this issue.",
+    },
+    {
         "name": "patch",
         "color": "0e8a16",
         "description": "Bug fix or small change; the next release is a patch version bump.",

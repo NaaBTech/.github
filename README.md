@@ -27,6 +27,8 @@ Nothing here is product code. It is documentation, configuration, and the mainte
 | [`SUPPORT.md`](SUPPORT.md) | Default support guidance and channel routing. |
 | [`PULL_REQUEST_TEMPLATE.md`](PULL_REQUEST_TEMPLATE.md) | Default pull request template. |
 | [`REPOSITORY_ONBOARDING.md`](REPOSITORY_ONBOARDING.md) | Checklist for preparing and maintaining a repository. |
+| [`LICENSE-POLICY.md`](LICENSE-POLICY.md) | Organization license policy: each repository's own LICENSE governs. |
+| [`TRADEMARK.md`](TRADEMARK.md) | Trademark and logo-use rules for NaaB Tech names and logos. |
 | [`.github/ISSUE_TEMPLATE/bug_report.yml`](.github/ISSUE_TEMPLATE/bug_report.yml) | Default issue form: bug report. |
 | [`.github/ISSUE_TEMPLATE/feature_request.yml`](.github/ISSUE_TEMPLATE/feature_request.yml) | Default issue form: feature request. |
 | [`.github/ISSUE_TEMPLATE/question.yml`](.github/ISSUE_TEMPLATE/question.yml) | Default issue form: question. |
@@ -36,6 +38,7 @@ Nothing here is product code. It is documentation, configuration, and the mainte
 | [`.github/DISCUSSION_TEMPLATE/q-a.yml`](.github/DISCUSSION_TEMPLATE/q-a.yml) | Default discussion form: questions and answers. |
 | [`.github/DISCUSSION_TEMPLATE/show-and-tell.yml`](.github/DISCUSSION_TEMPLATE/show-and-tell.yml) | Default discussion form: community showcases. |
 | [`.github/VULNERABILITY_REPORT.yml`](.github/VULNERABILITY_REPORT.yml) | Default private vulnerability report form. |
+| [`.github/CODEOWNERS`](.github/CODEOWNERS) | Default code owner for this repository (@whoismh11); each repository carries its own copy. |
 | [`schemas/README.md`](schemas/README.md) | Where the JSON Schemas come from, how they are licensed, and how to refresh them. |
 
 ---
@@ -46,6 +49,7 @@ Nothing here is product code. It is documentation, configuration, and the mainte
 profile/
 └── README.md                              # Organization profile
 .github/
+├── CODEOWNERS                             # Default code owner (@whoismh11)
 ├── dependabot.yml                         # Dependency update schedules
 ├── DISCUSSION_TEMPLATE/
 │   ├── general.yml                        # Discussion form: general conversation
@@ -70,6 +74,7 @@ profile/
     ├── reusable-gitleaks.yml              # Reusable secret scanning workflow
     ├── reusable-markdownlint.yml          # Reusable Markdown linting workflow
     ├── reusable-release-drafter.yml       # Reusable release notes drafting workflow
+    ├── reusable-release-integrity.yml     # Reusable SHA256SUMS release workflow
     ├── reusable-trivy.yml                 # Reusable vulnerability scanning workflow
     ├── scorecard.yml                      # OpenSSF Scorecard supply-chain security
     ├── sync-labels.yml                    # Manual label synchronization workflow
@@ -77,6 +82,8 @@ profile/
 CODE_OF_CONDUCT.md                         # Default code of conduct
 CONTRIBUTING.md                            # Default contribution guidelines
 LICENSE                                    # License for this repository's own contents
+LICENSE-POLICY.md                          # Organization license policy
+TRADEMARK.md                               # Trademark and logo-use rules
 PULL_REQUEST_TEMPLATE.md                   # Default pull request template
 README.md                                  # This file
 REPOSITORY_ONBOARDING.md                   # Repository setup and maintenance checklist
@@ -94,6 +101,7 @@ schemas/
 scripts/
 ├── validate_docs.py                       # File, form, link, and layout validation
 ├── test_validate_docs.py                  # Validator tests: negative cases and positive controls
+├── test_auto_merge_policy.py              # Auto-merge policy tests for the reusable workflow
 ├── update_schemas.py                      # Refreshes the vendored schemas
 └── sync_labels.py                         # Label synchronization tool
 drafts/
@@ -130,7 +138,7 @@ Not every file in this repository applies to other organization repositories. Th
 
 The same applies to `.github/dependabot.yml`, `.github/labeler.yml`, and `.github/release-drafter.yml`: GitHub reads each of them only in the repository that contains it, so they configure this repository alone. In particular, nothing in this repository runs Release Drafter here — `.github/release-drafter.yml` is the configuration a consuming repository copies into its own `.github/` folder when it calls `reusable-release-drafter.yml` (see [REPOSITORY_ONBOARDING.md](REPOSITORY_ONBOARDING.md)). The `overrides` in `package.json` are exact pins, not ranges, so regenerating the lockfile cannot move `katex` or `minimatch` without a reviewed `package.json` change; note that `katex` is forced past `micromark-extension-math`'s declared `^0.16.0` range, so a `katex` security fix needs the override bumped by hand.
 
-**Workflows are not organization defaults.** GitHub inherits community health files between repositories; it does not inherit workflow files. The `validate-docs.yml` workflow runs only in `NaaBTech/.github`. Shared reusable workflows (`reusable-actionlint.yml`, `reusable-auto-merge.yml`, `reusable-gitleaks.yml`, `reusable-markdownlint.yml`, `reusable-trivy.yml`, and `reusable-release-drafter.yml`) must still be called explicitly by each consuming repository, and every project that needs CI defines its own workflows under `.github/workflows/` — see [REPOSITORY_ONBOARDING.md](REPOSITORY_ONBOARDING.md).
+**Workflows are not organization defaults.** GitHub inherits community health files between repositories; it does not inherit workflow files. The `validate-docs.yml` workflow runs only in `NaaBTech/.github`. Shared reusable workflows (`reusable-actionlint.yml`, `reusable-auto-merge.yml`, `reusable-gitleaks.yml`, `reusable-markdownlint.yml`, `reusable-trivy.yml`, `reusable-release-drafter.yml`, and `reusable-release-integrity.yml`) must still be called explicitly by each consuming repository, and every project that needs CI defines its own workflows under `.github/workflows/` — see [REPOSITORY_ONBOARDING.md](REPOSITORY_ONBOARDING.md).
 
 ---
 
@@ -173,7 +181,7 @@ Two things are therefore required for automatic labeling to work:
 
 Existing repositories in the organization therefore need `bug`, `enhancement`, and `question` created in them, or the forms will be submitted without a label.
 
-The full standard label set that `scripts/sync_labels.py` creates is ten labels: `bug`, `enhancement`, `question`, `documentation`, `security`, `dependencies`, `major`, `breaking-change`, `minor`, and `patch`. The forms need the first three; `.github/labeler.yml` needs `documentation`, `dependencies`, and `security`; and `.github/release-drafter.yml` categorizes by `enhancement`, `bug`, `security`, `documentation`, and `dependencies` and resolves the next version from `major`/`breaking-change`, `minor`, and `patch`. A repository that creates only the three form labels gets a labeler that cannot apply its labels and release-draft categories that stay empty, so sync the whole set. That is a repository-level action, performed by a maintainer of each repository (or automated with `scripts/sync_labels.py` — note that running `.github/workflows/sync-labels.yml` against another repository requires configuring an `ORG_LABELS_TOKEN` secret whose token can write labels in the target repositories (for a fine-grained personal access token: Issues: write, plus Metadata: read, on each target repository)). The checklist in [`REPOSITORY_ONBOARDING.md`](REPOSITORY_ONBOARDING.md) covers it.
+The full standard label set that `scripts/sync_labels.py` creates is twelve labels: `bug`, `enhancement`, `question`, `documentation`, `security`, `dependencies`, `major`, `breaking-change`, `minor`, `good first issue`, `help wanted`, and `patch`. The forms need the first three; `.github/labeler.yml` needs `documentation`, `dependencies`, and `security`; and `.github/release-drafter.yml` categorizes by `enhancement`, `bug`, `security`, `documentation`, and `dependencies` (`VERSION` is the source of truth for the release version, not labels). A repository that creates only the three form labels gets a labeler that cannot apply its labels and release-draft categories that stay empty, so sync the whole set. That is a repository-level action, performed by a maintainer of each repository (or automated with `scripts/sync_labels.py` — running `.github/workflows/sync-labels.yml` requires the protected `labels-sync` environment with a `LABELS_SYNC_TOKEN` environment secret (fine-grained token: Issues: write plus Metadata: read, only on the target repositories; no fallback to the workflow token — a real run without the secret fails closed). Exact setup steps are in [`REPOSITORY_ONBOARDING.md`](REPOSITORY_ONBOARDING.md#sync-labels-setup-one-time)). The checklist in [`REPOSITORY_ONBOARDING.md`](REPOSITORY_ONBOARDING.md) covers it.
 
 ---
 
@@ -184,7 +192,8 @@ These are the channels NaaB Tech publishes on its GitHub organization profile. T
 | Channel | Link |
 | --- | --- |
 | Website | [naabtech.ir](https://naabtech.ir) |
-| Email | [info@naabtech.ir](mailto:info@naabtech.ir) |
+| Email (general) | [info@naabtech.ir](mailto:info@naabtech.ir) |
+| Email (security) | [security@naabtech.ir](mailto:security@naabtech.ir) |
 | GitHub Organization | [github.com/NaaBTech](https://github.com/NaaBTech) |
 | LinkedIn | [company/naabtech](https://linkedin.com/company/naabtech) |
 | X | [@naabtech](https://x.com/naabtech) |

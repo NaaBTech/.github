@@ -1,0 +1,151 @@
+name: Reusable Release Integrity
+
+# Generate a SHA256SUMS file for a caller-built release artifact and,
+# optionally, attach it to an existing GitHub release.
+#
+# Call this from a release job (push of a tag, or workflow_dispatch) after
+# the caller has uploaded the release files as a workflow artifact, e.g.:
+#
+#   jobs:
+#     build:
+#       runs-on: ubuntu-latest
+#       steps:
+#         # ... build the release archive ...
+#         # upload it as an artifact named "release-files"
+#     integrity:
+#       needs: build
+#       permissions:
+#         contents: write   # always required: GitHub job permissions are static
+#         actions: read     # download the artifact from this run
+#       uses: NaaBTech/.github/.github/workflows/reusable-release-integrity.yml@<full-commit-sha>  # main
+#       with:
+#         artifact-name: release-files
+#         release-tag: ${{ github.ref_name }}
+#
+# Callers must grant both `contents: write` and `actions: read` even when
+# `release-tag` is empty, because GitHub Actions evaluates job permissions
+# statically and never widens a caller's grant. The attach step only runs
+# when `release-tag` is set; the sums file is always written to the job
+# summary. No signing key is used or accepted here: release
+# signing stays a manual, offline step (see the release-integrity plan);
+# this workflow only proves the published bytes match the built bytes.
+
+on:
+  workflow_call:
+    inputs:
+      artifact-name:
+        description: 'Name of the workflow artifact holding the release files'
+        required: true
+        type: string
+      release-tag:
+        description: 'Existing release tag to attach SHA256SUMS to (empty: summary only)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  sha256sums:
+    name: Generate SHA256SUMS
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+
+    steps:
+      # This job can hold a contents:write token and attaches a file to a
+      # release. It must never run on a pull request event, where a fork
+      # could otherwise steer it.
+      - name: Refuse pull request events
+        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+        run: |
+          echo "::error::Call reusable-release-integrity.yml from a tag push or workflow_dispatch, not from a pull request event."
+          exit 1
+
+      # Inputs reach shell commands and gh arguments below. Reject anything
+      # that could be read as a flag, a path, or a second argument; artifact
+      # names and tags in this organization are plain identifiers.
+      - name: Validate inputs
+        env:
+          ARTIFACT_NAME: ${{ inputs.artifact-name }}
+          RELEASE_TAG: ${{ inputs.release-tag }}
+        run: |
+          set -euo pipefail
+          case "${ARTIFACT_NAME}" in
+            ""|-*|*/*|*\\*|*" "*)
+              echo "::error::artifact-name must be a plain artifact name (got '${ARTIFACT_NAME}')."
+              exit 1
+              ;;
+          esac
+          case "${RELEASE_TAG}" in
+            -*|*/*|*\\*|*" "*)
+              echo "::error::release-tag must be a plain tag name (got '${RELEASE_TAG}')."
+              exit 1
+              ;;
+          esac
+
+      - name: Download the release artifact from this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: ${{ inputs.artifact-name }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-files
+          gh run download "${GITHUB_RUN_ID}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --name "${ARTIFACT_NAME}" \
+            --dir release-files
+
+      - name: Generate and self-check SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd release-files
+          # Flat release files only: a nested tree or a pre-existing sums
+          # file means the caller uploaded the wrong thing, and hashing it
+          # anyway would publish a misleading manifest.
+          if [ -n "$(find . -mindepth 2 -print -quit)" ]; then
+            echo "::error::Release artifact contains subdirectories; upload flat release files only."
+            exit 1
+          fi
+          if [ -e SHA256SUMS ]; then
+            echo "::error::Release artifact already contains SHA256SUMS; refusing to overwrite it."
+            exit 1
+          fi
+          count="$(find . -maxdepth 1 -type f | wc -l)"
+          if [ "${count}" -eq 0 ]; then
+            echo "::error::Release artifact is empty; nothing to hash."
+            exit 1
+          fi
+          # Sorted names keep the manifest byte-stable for the same inputs.
+          # Exclude SHA256SUMS itself: the redirect below creates it before
+          # find runs, so without the exclusion it would hash itself.
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' \
+            | LC_ALL=C sort \
+            | while IFS= read -r file; do sha256sum -- "${file}"; done \
+            > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          {
+            echo "### SHA256SUMS"
+            echo
+            echo '```text'
+            cat SHA256SUMS
+            echo '```'
+            echo
+            echo "Verify after download: \`sha256sum -c SHA256SUMS\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      # Attach without --clobber: a published release asset is immutable.
+      # If SHA256SUMS is already attached, gh fails and a human decides
+      # whether the release itself was wrong.
+      - name: Attach SHA256SUMS to the release
+        if: inputs.release-tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release-tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "${RELEASE_TAG}" release-files/SHA256SUMS \
+            --repo "${GITHUB_REPOSITORY}"

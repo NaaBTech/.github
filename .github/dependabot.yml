@@ -4,8 +4,11 @@
 version: 2
 
 # Updates are held back for seven days after release so that a compromised
-# or mistagged release is not auto-merged within hours of appearing; the
-# reusable auto-merge workflow only merges patch/minor updates.
+# or mistagged release is not auto-merged within hours of appearing. The
+# reusable auto-merge workflow merges only patch/minor updates (never a
+# major, never a 0.x minor), only after every named required check is
+# green, and github-actions updates only when the pull request pins them
+# to a full commit SHA; anything else waits for a maintainer.
 #
 # No 'labels:' are set, so Dependabot applies its own 'dependencies' label
 # and auto-creates ecosystem labels ('github_actions', 'npm', 'python')
